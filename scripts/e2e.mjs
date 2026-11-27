@@ -103,11 +103,13 @@ const skip = readFileSync(join(DATA, 'channels/base/delivery/versions/index.json
 check('选版表里只有一版', JSON.parse(skip).versions.length === 1)
 
 console.log('\n== 4) 改内容再发布：涨号，发布时间更新 ==')
+/* 等一秒：发布时间是秒级，同一秒内两次发布会看不出"前进" */
+await new Promise((resolve) => setTimeout(resolve, 1100))
 appendFileSync(sourcePreset, '\n# e2e: 调了一个参数\n')
 const second = sh(['publish', '--range', '>=0.1.0 <0.2.0', '--recommend'])
 eq('涨到第 2 版', second.serial, 2)
 check('内容指纹变了', second.revision !== first.revision)
-check('发布时间前进了', second.publishedAt >= first.publishedAt)
+check('发布时间前进了', second.publishedAt > first.publishedAt, `${first.publishedAt} → ${second.publishedAt}`)
 
 console.log('\n== 5) 0.1.0 升到第 2 版（此时范围还含它）==')
 const upgrade = sh(['check', '--app-version', '0.1.0'])

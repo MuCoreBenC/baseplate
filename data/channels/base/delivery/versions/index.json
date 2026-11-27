@@ -7,8 +7,8 @@
       "clientVersionRange": ">=0.1.0 <0.2.0",
       "catalogRevision": "45ddcdab2ef44090",
       "revision": "fd18b7ffe8dbf8ee",
-      "generatedAt": "2026-11-27T07:55:56Z",
-      "publishedAt": "2026-11-27T07:55:56Z",
+      "generatedAt": "2026-11-27T07:56:49Z",
+      "publishedAt": "2026-11-27T07:56:49Z",
       "recommended": false,
       "path": "versions/1"
     },
@@ -17,8 +17,8 @@
       "clientVersionRange": ">=0.1.0 <0.3.0",
       "catalogRevision": "754a95fc693e68eb",
       "revision": "e480c8ab4b936f42",
-      "generatedAt": "2026-11-27T07:55:56Z",
-      "publishedAt": "2026-11-27T07:55:56Z",
+      "generatedAt": "2026-11-27T07:56:50Z",
+      "publishedAt": "2026-11-27T07:56:50Z",
       "recommended": true,
       "path": "versions/2"
     }
