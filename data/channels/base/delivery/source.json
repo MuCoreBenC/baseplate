@@ -1,0 +1,7 @@
+{
+  "catalog": "catalog.json",
+  "channel": "base",
+  "filesRoot": "../..",
+  "schema": 1,
+  "versions": "versions/index.json"
+}

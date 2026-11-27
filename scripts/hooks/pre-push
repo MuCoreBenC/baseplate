@@ -1,0 +1,16 @@
+#!/bin/sh
+# 推送闸：格式 / 静态检查 / 内核测试。全绿才允许推。
+set -e
+
+cd "$(git rev-parse --show-toplevel)"
+
+echo "  cargo fmt --check" >&2
+cargo fmt --all -- --check
+
+echo "  cargo clippy -D warnings" >&2
+cargo clippy --workspace --all-targets -- -D warnings
+
+echo "  cargo test -p bp-core" >&2
+cargo test -q -p bp-core
+
+echo "✓ 推送闸通过" >&2

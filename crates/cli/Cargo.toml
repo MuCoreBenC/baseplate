@@ -1,0 +1,14 @@
+[package]
+name = "bp-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "预设数据链的命令行入口：发布 / 改范围 / 切源 / 检查 / 下载 / 应用 / 起本地云端"
+
+[[bin]]
+name = "baseplate"
+path = "src/main.rs"
+
+[dependencies]
+bp-core = { path = "../core" }
+serde_json.workspace = true

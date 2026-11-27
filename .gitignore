@@ -1,0 +1,7 @@
+node_modules/
+dist/
+target/
+run/
+data/.staging/
+.DS_Store
+*.log

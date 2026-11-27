@@ -1,0 +1,28 @@
+/* 两个程序共用的一套颜色与节奏。气质分开，取值同源：
+   工作台是深色控制台（--bp-canvas / --bp-surface），客户端是浅色卡片库（--bp-paper / --bp-card）。 */
+
+:root {
+  --bp-ink: #0b0f17;
+  --bp-surface: #131a26;
+  --bp-surface-2: #182131;
+  --bp-line: #24303f;
+  --bp-text: #e6edf7;
+  --bp-muted: #8b98ab;
+
+  --bp-paper: #f7f8fa;
+  --bp-card: #ffffff;
+  --bp-ink-2: #1a2230;
+  --bp-muted-2: #5b6675;
+  --bp-line-2: #e4e8ef;
+
+  --bp-blue: #3b82f6;
+  --bp-cyan: #22d3ee;
+  --bp-green: #22c55e;
+  --bp-amber: #f59e0b;
+  --bp-red: #ef4444;
+  --bp-violet: #8b5cf6;
+
+  --bp-radius: 14px;
+  --bp-radius-sm: 10px;
+  --bp-ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+}

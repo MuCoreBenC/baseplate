@@ -1,0 +1,29 @@
+# 样例预设 · A1 标准
+# 这份文件就是"预设内容"本身：改它一个字节，内容摘要就会变。
+schema = 1
+name = "A1 标准"
+machine = "a1"
+version = "standard"
+
+[print]
+layer_height = 0.2
+first_layer_height = 0.25
+wall_loops = 3
+top_shell_layers = 4
+sparse_infill_density = "15%"
+sparse_infill_pattern = "grid"
+
+[filament]
+type = "PLA"
+nozzle_temperature = 220
+bed_temperature = 60
+
+[speed]
+outer_wall = 120
+inner_wall = 180
+travel = 400
+
+
+# e2e: 调了一个参数
+
+# e2e: 调了一个参数

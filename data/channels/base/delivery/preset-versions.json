@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "channel": "base",
+  "current": 2,
+  "versions": [
+    {
+      "serial": 1,
+      "contentDigest": "9e60f2848e59ec1f7675393706c53c21476a7e583cdb32084ccb974edfbf1317",
+      "publishedAt": "2026-11-27T07:50:51Z"
+    },
+    {
+      "serial": 2,
+      "contentDigest": "3e0f1fb23bb582c460126d7569a438233158af54ce79d23e816d870b1e35a5e6",
+      "publishedAt": "2026-11-27T07:50:51Z"
+    }
+  ]
+}

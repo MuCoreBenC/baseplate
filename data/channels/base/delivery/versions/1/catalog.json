@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "channel": "base",
+  "serial": 1,
+  "revision": "cf1ccaf599419a8a",
+  "catalogRevision": "088aa25c4a445800",
+  "clientVersionRange": ">=0.1.0 <0.2.0",
+  "structureSignature": "demo-1",
+  "minClientVersion": "0.1.0",
+  "recommended": false,
+  "generatedAt": "2026-11-27T07:50:51Z",
+  "publishedAt": "2026-11-27T07:50:51Z",
+  "machines": [
+    {
+      "id": "a1",
+      "name": "A1",
+      "brand": "Bambu Lab",
+      "versions": [
+        {
+          "id": "standard",
+          "name": "标准"
+        }
+      ]
+    },
+    {
+      "id": "p1s",
+      "name": "P1S",
+      "brand": "Bambu Lab",
+      "versions": [
+        {
+          "id": "standard",
+          "name": "标准"
+        }
+      ]
+    }
+  ],
+  "assets": [
+    {
+      "id": "a1",
+      "kind": "icon",
+      "path": "assets/icons/a1.svg"
+    },
+    {
+      "id": "p1s",
+      "kind": "icon",
+      "path": "assets/icons/p1s.svg"
+    }
+  ],
+  "files": [
+    {
+      "path": "assets/icons/a1.svg",
+      "sha256": "90e21ee5b97e425d0c728467a66f17d0691d0a6af0cfaddbf784bd394bc77ccd",
+      "size": 304
+    },
+    {
+      "path": "assets/icons/p1s.svg",
+      "sha256": "5e8d5f28055132335f8300e7c20d041c5e0c001748665e389d74c4330bc0587a",
+      "size": 324
+    },
+    {
+      "path": "delivery/versions/1/mkp/presets/a1-standard.toml",
+      "sha256": "b91d3bd9349fb7c034691df4be9f1acfe18ef52fd25f560cd26c7b09fdd221df",
+      "size": 489,
+      "machineId": "a1",
+      "versionId": "standard"
+    },
+    {
+      "path": "delivery/versions/1/mkp/presets/p1s-standard.toml",
+      "sha256": "2bb9689d23ee97cdc1f9fdda2b8a17b3fd1c7934845d965fb30fa05bab670878",
+      "size": 385,
+      "machineId": "p1s",
+      "versionId": "standard"
+    }
+  ]
+}

@@ -1,0 +1,55 @@
+#!/bin/sh
+# 提交闸：分支前缀 / 不许在 main 直接提交 / 密钥与大文件。
+# 逃生开关只放掉它自己那一道，不许一道过了就 exit 0。
+
+branch=$(git symbolic-ref --short HEAD 2>/dev/null) || exit 0
+fail=0
+
+case "$branch" in
+  main|master)
+    if [ "$ALLOW_COMMIT_ON_MAIN" = "1" ]; then
+      echo "  留痕：ALLOW_COMMIT_ON_MAIN" >&2
+    else
+      echo "" >&2
+      echo "  闸①：拒绝在 main 上直接提交。" >&2
+      echo "  一任务一分支：git switch -c feat/<task>" >&2
+      echo "" >&2
+      fail=1
+    fi
+    ;;
+  feat/*|fix/*|chore/*|docs/*|refactor/*|test/*) ;;
+  *)
+    echo "" >&2
+    echo "  闸②：分支名 '$branch' 没有合法前缀（feat/ fix/ chore/ docs/ refactor/ test/）" >&2
+    echo "" >&2
+    fail=1
+    ;;
+esac
+
+secret_hits=
+big_hits=
+for f in $(git -c core.quotepath=false diff --cached --name-only --diff-filter=ACM); do
+  base=${f##*/}
+  case "$base" in
+    .env.example|.env.sample) continue ;;
+    .env*|*.pem|*.p12|id_rsa*) secret_hits="$secret_hits  $f
+"; continue ;;
+  esac
+  size=$(git cat-file -s ":$f" 2>/dev/null) || size=0
+  if [ "$size" -gt 2097152 ]; then
+    big_hits="$big_hits  $f  （$((size / 1024)) KB）
+"
+  fi
+done
+
+if [ -n "$secret_hits" ] || [ -n "$big_hits" ]; then
+  echo "" >&2
+  echo "  闸③：这次提交里有不该进库的文件。" >&2
+  [ -n "$secret_hits" ] && printf '  疑似密钥：%s' "$secret_hits" >&2
+  [ -n "$big_hits" ] && printf '  超过 2 MB：%s' "$big_hits" >&2
+  echo "" >&2
+  fail=1
+fi
+
+[ "$fail" = "1" ] && exit 1
+exit 0

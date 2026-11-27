@@ -1,0 +1,33 @@
+@import '@baseplate/ui/tokens.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    margin: 0;
+    font-family: Poppins, ui-sans-serif, system-ui, sans-serif;
+    background: var(--bp-paper);
+    color: var(--bp-ink-2);
+  }
+  ::selection {
+    background: rgba(59, 130, 246, 0.18);
+  }
+  /* 焦点只换色，不画外圈 */
+  input:focus-visible,
+  button:focus-visible {
+    outline: none;
+  }
+}
+
+@layer utilities {
+  .num {
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: 'tnum' 1;
+  }
+}
