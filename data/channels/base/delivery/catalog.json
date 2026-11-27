@@ -2,14 +2,14 @@
   "schema": 1,
   "channel": "base",
   "serial": 2,
-  "revision": "956d3ce70ebe377b",
-  "catalogRevision": "f50065371b77b33e",
+  "revision": "4848add0601609b7",
+  "catalogRevision": "b1006fa5af64ef8f",
   "clientVersionRange": ">=0.1.0 <0.3.0",
   "structureSignature": "demo-1",
   "minClientVersion": "0.1.0",
   "recommended": true,
-  "generatedAt": "2026-11-27T07:50:51Z",
-  "publishedAt": "2026-11-27T07:50:51Z",
+  "generatedAt": "2026-11-27T07:54:05Z",
+  "publishedAt": "2026-11-27T07:54:05Z",
   "machines": [
     {
       "id": "a1",
@@ -58,14 +58,14 @@
       "size": 324
     },
     {
-      "path": "delivery/versions/2/mkp/presets/a1-standard.toml",
-      "sha256": "174a827c1b6ecbc3d5dba8bb41ca2cb4f86880d91a84c939ec1905e7dfce41d0",
-      "size": 516,
+      "path": "delivery/versions/2/presets/a1-standard.toml",
+      "sha256": "b3a992251f496b7ce986ce21d87ee00be08ef35a81c26c5f63299a7567feef37",
+      "size": 543,
       "machineId": "a1",
       "versionId": "standard"
     },
     {
-      "path": "delivery/versions/2/mkp/presets/p1s-standard.toml",
+      "path": "delivery/versions/2/presets/p1s-standard.toml",
       "sha256": "2bb9689d23ee97cdc1f9fdda2b8a17b3fd1c7934845d965fb30fa05bab670878",
       "size": 385,
       "machineId": "p1s",

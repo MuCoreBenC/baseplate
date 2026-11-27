@@ -5,13 +5,13 @@
   "versions": [
     {
       "serial": 1,
-      "contentDigest": "9e60f2848e59ec1f7675393706c53c21476a7e583cdb32084ccb974edfbf1317",
-      "publishedAt": "2026-11-27T07:50:51Z"
+      "contentDigest": "95fcc999dbd324870cf12088b4528bbc0f253a4947ac2737b3edc319bd64d930",
+      "publishedAt": "2026-11-27T07:54:05Z"
     },
     {
       "serial": 2,
-      "contentDigest": "3e0f1fb23bb582c460126d7569a438233158af54ce79d23e816d870b1e35a5e6",
-      "publishedAt": "2026-11-27T07:50:51Z"
+      "contentDigest": "27b0e64c566713f37335a245bd2872a1d9e50906fa97739853668bd53c5a4f0c",
+      "publishedAt": "2026-11-27T07:54:05Z"
     }
   ]
 }

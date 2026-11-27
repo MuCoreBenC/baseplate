@@ -116,7 +116,7 @@ mod tests {
         let a = tempfile::tempdir().unwrap();
         let b = tempfile::tempdir().unwrap();
         for d in [a.path(), b.path()] {
-            write(d, "mkp/presets/x.toml", "[a]\n");
+            write(d, "presets/x.toml", "[a]\n");
             write(d, "content/machines.json", "{}");
         }
         assert_eq!(
@@ -129,16 +129,16 @@ mod tests {
     #[test]
     fn changing_a_byte_changes_the_digest() {
         let d = tempfile::tempdir().unwrap();
-        write(d.path(), "mkp/presets/x.toml", "[a]\n");
+        write(d.path(), "presets/x.toml", "[a]\n");
         let before = content_digest(d.path()).unwrap();
-        write(d.path(), "mkp/presets/x.toml", "[a]\n# 改了一行\n");
+        write(d.path(), "presets/x.toml", "[a]\n# 改了一行\n");
         assert_ne!(before, content_digest(d.path()).unwrap());
     }
 
     #[test]
     fn non_content_files_are_skipped() {
         let d = tempfile::tempdir().unwrap();
-        write(d.path(), "mkp/presets/x.toml", "[a]\n");
+        write(d.path(), "presets/x.toml", "[a]\n");
         let before = content_digest(d.path()).unwrap();
         write(d.path(), "catalog.json", "{\"publishedAt\":\"later\"}");
         write(d.path(), "preset-versions.json", "{}");

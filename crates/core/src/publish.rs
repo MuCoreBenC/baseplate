@@ -265,7 +265,7 @@ pub fn publish(spec: &PublishSpec) -> Result<PublishOutcome> {
     /* B 类：这一版的预设文件 */
     let mut staged: Vec<(String, Vec<u8>)> = Vec::new();
     for (rel, bytes) in walk_files(&staging)? {
-        /* 暂存目录里已经是 `mkp/presets/…`，直接用，别再拼一层 */
+        /* 暂存目录里已经是 `presets/…`，直接用，别再拼一层 */
         let logical = rel.clone();
         let remote = format!("delivery/{snapshot_rel}/{logical}");
         catalog.files.push(CatalogFile {
@@ -653,7 +653,7 @@ fn stage_presets(root: &Path) -> Result<PathBuf> {
         return Err(Error::not_found("presets/library 里一份预设都没有"));
     }
     for (rel, bytes) in files {
-        write_atomic(&staging.join("mkp").join("presets").join(rel), &bytes)?;
+        write_atomic(&staging.join("presets").join(rel), &bytes)?;
     }
     Ok(staging)
 }

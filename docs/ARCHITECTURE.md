@@ -53,11 +53,11 @@ data/channels/<channel>/
         ├── index.json                       # 选版表
         └── <serial>/
             ├── catalog.json
-            └── mkp/presets/*.toml
+            └── presets/*.toml
 ```
 
 - **只有一个解析根**：客户端把 `catalog.path` 拼在渠道根后面。A 类是 `assets/…`，
-  B 类是 `delivery/versions/<serial>/mkp/presets/…` —— 版本段在路径里，不引入第二个根。
+  B 类是 `delivery/versions/<serial>/presets/…` —— 版本段在路径里，不引入第二个根。
 - 快照直接复制，不跨版本去重：不可变性优先。单版几百 KB。
 
 ## 四、选版

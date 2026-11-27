@@ -250,7 +250,7 @@ mod tests {
             }],
             assets: vec![],
             files: vec![CatalogFile {
-                path: "delivery/versions/1/mkp/presets/m1.toml".into(),
+                path: "delivery/versions/1/presets/m1.toml".into(),
                 sha256: "aa".into(),
                 size: 3,
                 machine_id: Some("m1".into()),

@@ -133,7 +133,7 @@ const apply2 = sh(['apply', '--app-version', '0.2.5'])
 check('0.2.5 能装', apply2.files > 0)
 
 console.log('\n== 8) 篡改已发布内容：拦住，且不写账本 ==')
-const target = join(DATA, 'channels/base/delivery/versions/2/mkp/presets/a1-standard.toml')
+const target = join(DATA, 'channels/base/delivery/versions/2/presets/a1-standard.toml')
 const original = readFileSync(target)
 writeFileSync(target, `${original}\n# 偷改\n`)
 const badVerify = sh(['verify'], true)
