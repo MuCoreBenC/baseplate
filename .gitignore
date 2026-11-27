@@ -5,3 +5,4 @@ run/
 data/.staging/
 .DS_Store
 *.log
+workbench/

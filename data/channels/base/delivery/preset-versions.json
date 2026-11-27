@@ -1,17 +1,22 @@
 {
   "schema": 1,
   "channel": "base",
-  "current": 2,
+  "current": 3,
   "versions": [
     {
       "serial": 1,
       "contentDigest": "4f2ee9b8269d662925bf70d61fdf79ae596d549864692e63375722a16fc589bd",
-      "publishedAt": "2026-11-27T10:43:46Z"
+      "publishedAt": "2026-11-27T10:53:32Z"
     },
     {
       "serial": 2,
       "contentDigest": "8ddf4113e3f2da8a596ddce21581c9802aea019ea5c1894a4d676f9299424af0",
-      "publishedAt": "2026-11-27T10:43:48Z"
+      "publishedAt": "2026-11-27T10:53:33Z"
+    },
+    {
+      "serial": 3,
+      "contentDigest": "74c9b481b2eb28031d1bd1b5cf0a50814c2f3fd0399926f0e8d2bbd4571ca74c",
+      "publishedAt": "2026-11-27T10:53:36Z"
     }
   ]
 }

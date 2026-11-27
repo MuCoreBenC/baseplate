@@ -45,12 +45,13 @@ pub const WORKBENCH_DIRS: [&str; 5] = ["machines", "bbs", ".draft", ".trash", ".
 
 /// 仓库根。见本模块文档的两级回退
 pub fn repo_root() -> PathBuf {
-    if let Some(dir) = std::env::var_os("MKPSE_REPO_DIR") {
+    if let Some(dir) = std::env::var_os("BP_REPO_DIR") {
         return PathBuf::from(dir);
     }
-    // CARGO_MANIFEST_DIR = <repo>/src-tauri
+    // CARGO_MANIFEST_DIR = <repo>/apps/workbench/src-tauri
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
+        .ancestors()
+        .nth(3)
         .map(Path::to_path_buf)
         .unwrap_or_else(|| PathBuf::from("."))
 }
