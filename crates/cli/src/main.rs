@@ -15,7 +15,7 @@ use bp_core::events;
 use bp_core::publish::{self, PublishSpec, RangeSpec};
 use bp_core::snapshot;
 use bp_core::source::{self, Config};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const USAGE: &str = "\
 baseplate —— 预设数据链（工作台 + 客户端的命令行入口）

@@ -2,14 +2,62 @@
 name = "baseplate-workbench"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.77.2"
 license = "MIT"
-description = "Baseplate 工作台：发布预设数据链"
+description = "Baseplate 工作台：预设编辑、生成与固定发布"
+
+[lib]
+name = "bp_workbench_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "baseplate-workbench"
+path = "src/main.rs"
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2.5.1", features = [] }
+
+[features]
+default = ["workbench"]
+workbench = ["dep:sysinfo"]
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2.9.1", features = ["macos-private-api"] }
+tauri-plugin-dialog = "2.8"
+tauri-plugin-opener = "2"
+arboard = "3"
+
 bp-core = { path = "../../../crates/core" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+bp-preset = { path = "../../../crates/preset" }
+bp-postprocess = { path = "../../../crates/postprocess" }
+
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tempfile.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-appender = "0.2"
+uuid = { version = "1", features = ["v7"] }
+time = { version = "0.3", features = ["formatting", "macros", "local-offset"] }
+sysinfo = { version = "0.33", default-features = false, features = ["system"], optional = true }
+sha2.workspace = true
+ureq = { version = "3", default-features = false, features = ["rustls", "multipart"] }
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+ab_glyph = "0.2"
+toml_edit.workspace = true
+ctrlc.workspace = true
+zip = { version = "3.0.0", default-features = false, features = ["deflate"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSView", "NSResponder", "NSWindow", "NSToolbar", "NSColor", "NSBox", "NSAppearance", "NSLayoutAnchor", "NSLayoutConstraint", "objc2-quartz-core", "objc2-core-graphics"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "objc2-core-graphics"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+winreg = "0.55"
+
+[dev-dependencies]
+toml.workspace = true

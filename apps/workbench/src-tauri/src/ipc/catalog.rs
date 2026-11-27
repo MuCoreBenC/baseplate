@@ -1,0 +1,1659 @@
+//! 新数据世界的读口：客户端的运行时 catalog 与下载管道的命令面。
+//!
+//! 读走 [`runtime::load_released_catalog`]：只读**释放进数据根的那一份**
+//! （`<appDataDir>/catalog.json`）——铁律 4：运行时只认自己的运行时数据。
+//!
+//! 三条读命令**首屏零网络**（铁律 2）；联网的只有十问 #7 那两件事：
+//! **下载**（拿文件）与**检查更新**（拿清单），两条都要用户点了才做，且都走
+//! [`runtime::net`]，共用同一个 Source trait —— 管道不知道网络存在。
+//!
+//! # 远端在哪
+//!
+//! **地址不在这一层写死，也不写在 catalog 里**：`presets/` 是内容源，换 Gitee、
+//! 换成自己的 CDN 是部署的事，不该为此重发一次说明书。地址来自
+//! [`runtime::source`]（AppState 的 presetSource 格，或构建期注入的默认值），
+//! 不知道就**诚实报没配**——不猜一个 URL、不假装下载成功。
+
+use postprocess::diag::messages;
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+
+use serde::Serialize;
+use tauri::ipc::Channel;
+use tauri::AppHandle;
+
+use crate::error::AppError;
+use crate::fsx::paths::internal_root;
+use crate::runtime;
+
+use super::traced;
+
+/*
+ * 下载命令的进程级在途账。同一份文件（同一类下载动作）同时只跑一次：
+ * 界面守卫挡住连点，这一层挡住绕过界面的重复请求（第二个 IPC 调用）。
+ * 键是 `动作:文件名` —— 下载到下载区与取回到 presets-local 是两件事，互不挡。
+ */
+static DOWNLOADS_IN_FLIGHT: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+
+fn downloads_in_flight() -> &'static Mutex<HashSet<String>> {
+    DOWNLOADS_IN_FLIGHT.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// 在途占位。同一键已有任务在跑 ⇒ `None`，调用方据此拒绝这一下。
+/// guard 生命周期结束即注销（成功 / 失败 / panic 都释放）。
+pub(super) struct DownloadGuard {
+    key: String,
+}
+
+impl Drop for DownloadGuard {
+    fn drop(&mut self) {
+        if let Ok(mut set) = downloads_in_flight().lock() {
+            set.remove(&self.key);
+        }
+    }
+}
+
+pub(super) fn enter_download(action: &str, file_name: &str) -> Option<DownloadGuard> {
+    let key = format!("{action}:{file_name}");
+    let mut set = downloads_in_flight().lock().ok()?;
+    if !set.insert(key.clone()) {
+        return None;
+    }
+    drop(set);
+    Some(DownloadGuard { key })
+}
+
+/// 界面读的那份目录：② 为准 + **随包那份只兜底**（补 ② 里没有的 bundled 资产条目）。
+///
+/// ★ 走 [`runtime::catalog_for_ui`] 而不是直接 [`runtime::load_released_catalog`]：
+///   随包资产的字节在程序里，② 比程序旧时不该让界面"找不到那张图"
+///   （2026-10-16 实测的丢图就是这么来的，见那个函数的注释）。盘上一个字节都不动。
+#[tauri::command]
+pub async fn get_runtime_catalog(app: AppHandle) -> Result<runtime::Catalog, AppError> {
+    traced("getRuntimeCatalog", |_| {
+        let root = internal_root(&app)?;
+        runtime::catalog_for_ui(&root)
+    })
+}
+
+/* ---------- 数据源的设置（重装 / 换 Gitee / 换自建 CDN 的入口） ---------- */
+
+/// 给界面的一个**内置源**选项（作者 2026-10-05 拍"两个云端源 + 收起的自定义"）。
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuiltinSourceDto {
+    /// `github` / `gitee` —— **id 是契约**（盘上 / 界面 / 前端都认它）
+    pub id: String,
+    /// 给用户看的那一句
+    pub label: String,
+    /// 这个源的 Bootstrap 地址
+    pub address: String,
+}
+
+/// 给界面的当前数据源
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PresetSourceDto {
+    /// 用户选了哪一个：`github` / `gitee` / `custom`
+    pub mode: String,
+    /// 给用户看的模式名
+    pub label: String,
+    /// **当前生效的入口地址**（内置 = 构建期注入的那个；自定义 = 用户填的根）。
+    /// 空串 = 选了自定义但没填地址（界面据此把输入框摆出来并报错，**不悄悄用别的源**）
+    pub address: String,
+    /// `true` = 用户自己填的（`custom`）
+    pub from_user: bool,
+    /// **两个内置源**（没注入的那个不出现）。界面摆两个固定单选就靠它 ——
+    /// 用户没有输错地址的机会，这是防错的第一道
+    pub builtin: Vec<BuiltinSourceDto>,
+    /// 出厂默认是哪一个（0.0.7 起 `gitee`）：界面上「恢复默认」那一句要说得清它是什么
+    pub default_mode: String,
+    /// 出厂默认那个源的地址
+    pub builtin_default: Option<String>,
+    /// **规范化后的源身份**（`github#owner/repo@main` 那种，2026-10-27）。
+    ///
+    /// 只给界面**显示**用（云端详情里"这个云端是哪个源"那一行）；判据不从这里拿 ——
+    /// 判定那条链在 `runtime::local::based_on`，它自己问同一处 [`identity_of`]。
+    /// 认不出（没配源 / 地址解析不了）就是 `null`，不编。
+    pub identity: Option<String>,
+    /// **认领身份**（`identity` 再带渠道：来自已释放 catalog 的 `channelId`）。
+    ///
+    /// 只给预设页认领本地文件用 —— 与 `LocalPresetIdentity.sourceKey` 同一口径
+    /// （四格：平台/仓库/ref/渠道）。显示仍用 `identity`（不带渠道，免得地址串难看）。
+    pub claim_identity: Option<String>,
+}
+
+/// 生效值的装配：按盘上选中的模式 → 界面那一格。
+/// **只写这一处**（get / set / clear 共用）—— 各写一遍迟早有一份忘带新字段
+fn source_dto(root: &Path) -> Result<Option<PresetSourceDto>, AppError> {
+    let entry = runtime::source::current_entry(root)?;
+    let mode = runtime::source::current_mode(root)?;
+    let builtin: Vec<BuiltinSourceDto> = runtime::source::builtin_sources()
+        .into_iter()
+        .map(|(m, address)| BuiltinSourceDto {
+            id: mode_wire(m),
+            label: m.label().to_owned(),
+            address,
+        })
+        .collect();
+    let (address, from_user) = match entry {
+        Some(runtime::source::SourceEntry::Custom { url, .. }) => (url, true),
+        Some(runtime::source::SourceEntry::Bootstrap { url }) => (url, false),
+        // 选了自定义却没地址：地址给空串（界面把输入框摆出来并报错），
+        // **不静默回落到内置源** —— 那会让界面显示"自定义"、实际连着别的地方。
+        None => (String::new(), true),
+    };
+    let identity = runtime::source::current_identity(root)?;
+    /* 认领身份 = 当前源身份 + 已释放 catalog 的渠道，与下载时写入账本的四格同形。
+     * 目录还没释放 / 认不出源 ⇒ `None`，不编。 */
+    let claim_identity = identity.as_ref().map(|id| {
+        let mut claim = id.clone();
+        if let Ok(catalog) = runtime::load_released_catalog(root) {
+            claim.channel = catalog.channel_id.clone();
+        }
+        claim.claim_key()
+    });
+    let identity = identity.map(|id| id.key());
+    Ok(Some(PresetSourceDto {
+        mode: mode_wire(mode),
+        label: mode.label().to_owned(),
+        address,
+        from_user,
+        builtin,
+        default_mode: mode_wire(runtime::source::DEFAULT_MODE),
+        builtin_default: runtime::source::builtin_default(),
+        identity,
+        claim_identity,
+    }))
+}
+
+/// Rust 枚举 → 线上字符串。**id 是契约**，所以只写这一处。
+fn mode_wire(mode: runtime::source::SourceMode) -> String {
+    match mode {
+        runtime::source::SourceMode::Gitee => "gitee".to_owned(),
+        runtime::source::SourceMode::Github => "github".to_owned(),
+        runtime::source::SourceMode::Custom => "custom".to_owned(),
+    }
+}
+
+/// 当前数据源。`null` = 一个都没配（既没有设置文件，也没有出厂默认值）—
+/// **装配那一步由用户完成**，程序不替他猜
+#[tauri::command]
+pub async fn get_preset_source(app: AppHandle) -> Result<Option<PresetSourceDto>, AppError> {
+    traced("getPresetSource", |_| {
+        let root = internal_root(&app)?;
+        source_dto(&root)
+    })
+}
+
+/// 换数据源：**先探一次，通了才落盘**（作者 2026-10-05：用户容易输错地址）。
+///
+/// - 内置两个源：地址是程序自带的，**不联网不探**（否则每次切源都要等一次网络）；
+/// - 自定义：解析入口 + 取一次 catalog —— **取不到 / 解析不了就整次拒绝**，
+///   刚写的那份**撤掉**（不留半份状态；错地址留在设置里比"没配"更难查）。
+#[tauri::command]
+pub async fn set_preset_source(
+    app: AppHandle,
+    mode: String,
+    custom_url: Option<String>,
+) -> Result<PresetSourceDto, AppError> {
+    let root = internal_root(&app)?;
+    let mode = runtime::source::SourceMode::parse(mode.trim()).ok_or_else(|| {
+        AppError::invalid_argument(messages::text(
+            "ui.ipc.catalog.052",
+            &[("mode", &mode.to_string())],
+        ))
+    })?;
+    if mode == runtime::source::SourceMode::Custom {
+        let raw = custom_url.unwrap_or_default();
+        let task = tauri::async_runtime::spawn_blocking(move || {
+            traced("setPresetSource", |_| {
+                // ★ 先探（交付根 / source.json / 仓库·分支页都认），**通了才落盘** ——
+                //   错地址留在设置里比"没配"更难查（0.0.2 的教训）。
+                // ★ 探通的那一份**一起存下来**：他贴的是分支页时，实际读的是
+                //   `presets/delivery/source.json` —— 只存"分支页 + 形状"就等于让
+                //   重启后再推一遍（2026-10-18 那份分支数据读不到，就是推不回来）。
+                let probed = runtime::source::probe_custom(&raw)?;
+                let source = runtime::source::make_source(mode, Some(&raw), probed.shape)?
+                    .with_resolved(&probed.bootstrap_url)?;
+                runtime::app_state::set_preset_source(&root, source)?;
+                source_dto(&root)?
+                    .ok_or_else(|| AppError::internal(messages::text("ui.ipc.catalog.053", &[])))
+            })
+        });
+        let dto = task.await.map_err(|e| {
+            AppError::internal(messages::text("ui.ipc.catalog.054", &[])).with_detail(e.to_string())
+        })?;
+        super::notify_app_state(&app);
+        return dto;
+    }
+    traced("setPresetSource", |_| {
+        let source = runtime::source::make_source(mode, None, runtime::source::CustomShape::Unset)?;
+        runtime::app_state::set_preset_source(&root, source)?;
+        super::notify_app_state(&app);
+        source_dto(&root)?
+            .ok_or_else(|| AppError::internal(messages::text("ui.ipc.catalog.055", &[])))
+    })
+}
+
+/// 撤掉用户覆盖：删掉设置文件（幂等），返回删除之后生效的值（有内置给内置，没有就是 `null`）。
+///
+/// 「回到内置默认」只有这一条路 —— 空地址不许写盘（见 `runtime::source::save_source`），
+/// 原来的出口是"用户手删文件"；设置页把那件事变成一次显式动作
+/// （2026-10-02「同步」页退役时，从"填地址"这一格旁边分出来的）
+#[tauri::command]
+pub async fn clear_preset_source(app: AppHandle) -> Result<Option<PresetSourceDto>, AppError> {
+    traced("clearPresetSource", |_| {
+        let root = internal_root(&app)?;
+        runtime::app_state::clear_preset_source(&root)?;
+        super::notify_app_state(&app);
+        source_dto(&root)
+    })
+}
+
+/*
+ * 「远端在哪」的解析（原来那个 `remote_base`）搬进了 `runtime::source`：
+ * 第十七刀起入口有两种（手动根 / 内置 Bootstrap），解析要读 `source.json` ——
+ * 那是 source 模块的知识，不是这一层的。所有联网动作（下载 / 检查更新 / 应用更新）
+ * 都从 `runtime::source::resolve_source(&root)?` 出发，拿 `base_url` 或 `catalog_url`。
+ */
+
+/// 一次下载的水位（走 Channel 送回调用方那条 IPC —— 一次调用一路流式事件，
+/// 不是全局广播：将来的"任务中心"要的是另一件事，等它真来了再说）
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadTick {
+    /// [`runtime::net::Stage`] 的那个词
+    pub stage: String,
+    pub file_name: String,
+    pub received: u64,
+    /// 服务端没给长度时是 `null` —— 界面就别说百分比
+    pub total: Option<u64>,
+    /// 只用在 `failed` 上：失败的原因。**来自后端，界面不造句**
+    pub message: Option<String>,
+}
+
+/// 读一份**已经下载**的交付文件的正文（前端不碰文件系统，所以要有这一条）。
+///
+/// **只认 catalog 登记过的落点**：入参是文件名，落点由目录给（`resolve_in` 再过一道防穿越）。
+/// 于是"能不能读"只有一个答案来源——目录说有这份、盘上也在，才读得出来。
+///
+/// 这一刀只服务**文本类**资源（BBS 配置就是 JSON）：字节不是 UTF-8 就如实报错，
+/// 不猜编码、不做半截解码。图片 / 模型那一类将来要么走 asset 协议、要么另加一条口子。
+#[tauri::command]
+pub async fn read_downloaded_text(app: AppHandle, file_name: String) -> Result<String, AppError> {
+    let task = tauri::async_runtime::spawn_blocking(move || {
+        traced("readDownloadedText", |_| {
+            let root = internal_root(&app)?;
+            let catalog = runtime::load_released_catalog(&root)?;
+            let file = catalog
+                .files
+                .iter()
+                .find(|f| f.file_name == file_name)
+                .ok_or_else(|| {
+                    AppError::not_found(messages::text(
+                        "ui.ipc.catalog.056",
+                        &[("file_name", &file_name.to_string())],
+                    ))
+                })?;
+
+            /* 预设的正文在内容仓库里（索引 → SHA），其余仍按目录路径读 */
+            let bytes = runtime::delivery::stored_bytes(&root, file).ok_or_else(|| {
+                AppError::not_found(messages::text(
+                    "ui.ipc.catalog.057",
+                    &[("file_name", &file_name.to_string())],
+                ))
+            })?;
+            String::from_utf8(bytes).map_err(|_| {
+                AppError::corrupted(messages::text(
+                    "ui.ipc.catalog.058",
+                    &[("file_name", &file_name.to_string())],
+                ))
+            })
+        })
+    });
+    task.await.map_err(|e| {
+        AppError::internal(messages::text("ui.ipc.catalog.059", &[])).with_detail(e.to_string())
+    })?
+}
+
+/// **下载完顺便放进切片器**：这一份是切片器配置的话，写进它自己那个切片器的每个账号目录
+/// （目标已有同名就换掉）。
+///
+/// 下载与「放入」在界面上本来是两步；作者 2026-11-18 定了口径：「在套餐里一起下载的，
+/// 就放入」—— 下到本机却没进切片器，用户还得再点一次，而那份副本躺在切片器看不见的地方。
+/// 写盘那一段在 [`crate::ipc::presets::place_copies`]，这里只负责把字节取出来。
+fn place_after_download(
+    root: &Path,
+    file: &runtime::catalog::CatalogFile,
+) -> Option<runtime::install::InstallReceipt> {
+    let slicer = crate::ipc::presets::slicer_of_kind(&file.kind)?;
+    let bytes = runtime::delivery::stored_bytes(root, file)?;
+    crate::ipc::presets::place_copies(slicer, &file.file_name, &bytes)
+}
+
+/// **跟着换**：这一份本机换版之后（用回归档那一版），把切片器目录里那份也换掉。
+///
+/// 与「放入」是两件事：这一手**不会新建**任何文件，只看目标目录里有没有同名的那一份 ——
+/// 换版本不该替用户往切片器里塞东西。判据在
+/// [`crate::ipc::presets::replace_placed_copies`]，这里只负责把字节取出来。
+fn sync_placed_copy(root: &Path, file: &runtime::catalog::CatalogFile) {
+    let Some(slicer) = crate::ipc::presets::slicer_of_kind(&file.kind) else {
+        return;
+    };
+    let Some(bytes) = runtime::delivery::stored_bytes(root, file) else {
+        return;
+    };
+    crate::ipc::presets::replace_placed_copies(slicer, &file.file_name, &bytes);
+}
+
+/// 把 catalog 里登记的一份文件从数据源拉进**它自己的落点**。
+///
+/// 落点 = `catalog.path`（唯一路径语义）—— 没有固定的"下载区根"，目录按需建。
+/// 文件在哪 = [地址](remote_base) + catalog 记的相对位置，地址在 catalog 之外
+/// ——换源不用重发说明书。字节对不上 SHA 就整个拒绝——落点上不会出现坏文件。
+///
+/// 网络与磁盘都是阻塞 IO，丢进线程池：命令体跑在异步运行时上，直接阻塞会把整个运行时堵住。
+#[tauri::command]
+pub async fn download_runtime_file(
+    app: AppHandle,
+    file_name: String,
+    on_tick: Channel<DownloadTick>,
+    place: Option<bool>,
+) -> Result<runtime::download::DownloadReceipt, AppError> {
+    /* 同一份文件的下载同时只跑一次；占不到就报在途冲突，不动盘 */
+    let _guard = enter_download("runtime", &file_name).ok_or_else(|| {
+        AppError::invalid_argument(messages::text(
+            "ui.ipc.catalog.081",
+            &[("file_name", &file_name.to_string())],
+        ))
+        .with_message_code("E_CATALOG_DOWNLOAD_BUSY_001")
+    })?;
+    /* `place: false` = 这一次只要文件，别往切片器目录里塞（界面「下载不放入」）。
+    缺省 / None = 老口径：切片器配置下完就放进每个账号目录。 */
+    let place = place.unwrap_or(true);
+    let task = tauri::async_runtime::spawn_blocking(move || {
+        traced("downloadRuntimeFile", |_| {
+            let root = internal_root(&app)?;
+            /* 联网功能关着 ⇒ 一个字节都不出网（见 runtime::online） */
+            runtime::online::require(&root)?;
+            let catalog = runtime::load_released_catalog(&root)?;
+            /* 事务开始时一次固定身份 + Resolver：取字节与发回执用同一份快照，
+             * 中途换源不会让字节来源与来源记录分叉 */
+            let txn = runtime::download::begin_source_txn(&root, &catalog)?;
+            let file = catalog
+                .files
+                .iter()
+                .find(|f| f.file_name == file_name)
+                .ok_or_else(|| {
+                    AppError::not_found(messages::text(
+                        "ui.ipc.catalog.060",
+                        &[("file_name", &file_name.to_string())],
+                    ))
+                })?;
+
+            // 目录给了期望大小就用它当水位总量；没给（随包 bootstrap 目录）就照实
+            // 不报百分比 —— `total: None` 在界面上是"不知道还有多少"，不是 0
+            let expected = file.expected_size();
+            let forward = |tick: &runtime::net::Tick| {
+                send_tick(
+                    &on_tick,
+                    tick.stage,
+                    &tick.file_name,
+                    tick.received,
+                    tick.total,
+                    None,
+                );
+            };
+            let remote = runtime::net::RemoteSource::new(txn.resolved.resolver.clone(), &forward);
+            let outcome = runtime::delivery::deliver(&root, file, &remote);
+
+            match &outcome {
+                Ok(_) => send_tick(
+                    &on_tick,
+                    runtime::net::Stage::Done,
+                    &file_name,
+                    expected.unwrap_or(0),
+                    expected,
+                    None,
+                ),
+                Err(e) => send_tick(
+                    &on_tick,
+                    runtime::net::Stage::Failed,
+                    &file_name,
+                    0,
+                    expected,
+                    Some(e.message.clone()),
+                ),
+            }
+
+            outcome?;
+            /* 回执只在字节真的落到落点、且能读回来之后才产生 */
+            let receipt = runtime::download::receipt_of(&root, file, &txn.context, false)?;
+            /* 下完就能在切片器里选到它（`place: false` 这一次不写）——
+             * 这是另一个事务，结果单独带在回执里，不合并成一句"下载成功" */
+            let placed = if place {
+                place_after_download(&root, file)
+            } else {
+                None
+            };
+            Ok(runtime::download::DownloadReceipt { placed, ..receipt })
+        })
+    });
+    task.await.map_err(|e| {
+        AppError::internal(messages::text("ui.ipc.catalog.061", &[])).with_detail(e.to_string())
+    })?
+}
+
+/// 本地那一份是不是就是目录登记的当前云端版。
+///
+/// 判据是**文件尾的来源记录里那一版的 sha256**，不比用户改过的正文 —— 用户改过的值
+/// 必然与云端不同，拿正文比会得出"永远不是当前版"。读不出来（没有来源记录 / 坏档）⇒ false。
+fn local_is_current_version(target: &Path, expected_sha: Option<&str>) -> bool {
+    let Some(expected) = expected_sha else {
+        return false;
+    };
+    let Ok(text) = fs::read_to_string(target) else {
+        return false;
+    };
+    runtime::provenance::parse(&text)
+        .and_then(|p| p.latest_version().and_then(|v| v.sha256.clone()))
+        .is_some_and(|sha| sha == expected)
+}
+
+/// 一份目录文件的**云端下载链接**（用户「复制链接」复制的就是它）。
+///
+/// 寻址走唯一出口 [`runtime::resolver::SourceResolver`]（`ResourceRef::Entry`）——
+/// 与下载管道算的是**同一个地址**，"复制到的链接"与"下载时取的地址"不可能分叉。
+/// 没配数据源 / Manifest 没声明文件根时**照实报错**，不拼一个猜出来的 URL 给用户。
+#[tauri::command]
+pub async fn get_file_url(app: AppHandle, file_name: String) -> Result<String, AppError> {
+    let task = tauri::async_runtime::spawn_blocking(move || {
+        traced("getFileUrl", |_| {
+            let root = internal_root(&app)?;
+            let catalog = runtime::load_released_catalog(&root)?;
+            let file = catalog
+                .files
+                .iter()
+                .find(|f| f.file_name == file_name)
+                .ok_or_else(|| {
+                    AppError::not_found(messages::text(
+                        "ui.ipc.catalog.062",
+                        &[("file_name", &file_name.to_string())],
+                    ))
+                })?;
+            let resolved = runtime::source::resolve_source(&root)?;
+            resolved
+                .resolver
+                .resolve(runtime::resolver::ResourceRef::Entry(file))
+                .and_then(|addr| addr.remote_or("这份文件"))
+        })
+    });
+    task.await.map_err(|e| {
+        AppError::internal(messages::text("ui.ipc.catalog.063", &[])).with_detail(e.to_string())
+    })?
+}
+
+/// 多份下载里某一份的结局。**来自 [`runtime::delivery::FileOutcome`]**，
+/// 消息原样给界面——评语不由单页造句
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadOutcomeDto {
+    pub file_name: String,
+    pub ok: bool,
+    pub message: String,
+    /// 成功那一份的回执（身份 / 摘要 / 有没有校验）；失败 ⇒ `None`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<runtime::download::DownloadReceipt>,
+}
+
+/// 一次取多份：**并发在 Rust 侧**（上层 = 界面，不该自己发明并发与汇总口径）。
+///
+/// 返回结果按**请求顺序**，所以界面有一张稳定的列表；水位按完成顺序流式回来，
+/// 所以界面能同时表现出"在动"。失败的那几份单独列出原因，成功的不受影响。
+#[tauri::command]
+pub async fn download_runtime_files(
+    app: AppHandle,
+    file_names: Vec<String>,
+    on_tick: Channel<DownloadTick>,
+    place: Option<bool>,
+) -> Result<Vec<DownloadOutcomeDto>, AppError> {
+    /* 与单份同一条口径：`place: false` = 只要文件，不往切片器目录里塞 */
+    let place = place.unwrap_or(true);
+    let task = tauri::async_runtime::spawn_blocking(move || {
+        traced("downloadRuntimeFiles", |_| {
+            let root = internal_root(&app)?;
+            /* 联网功能关着 ⇒ 一个字节都不出网（见 runtime::online） */
+            runtime::online::require(&root)?;
+            let catalog = runtime::load_released_catalog(&root)?;
+            /* 一批共用同一份身份 + Resolver 快照：中途换源不影响这一批 */
+            let txn = runtime::download::begin_source_txn(&root, &catalog)?;
+
+            // 先对一遍清单：**目录里没有的那份是调用方的错**，整次拒绝 ——
+            // 否则会变成"看起来下了七份，其中两份其实没人听说过"
+            let mut wanted = Vec::with_capacity(file_names.len());
+            for name in &file_names {
+                let file = catalog
+                    .files
+                    .iter()
+                    .find(|f| f.file_name == *name)
+                    .ok_or_else(|| {
+                        AppError::not_found(messages::text(
+                            "ui.ipc.catalog.064",
+                            &[("name", &name.to_string())],
+                        ))
+                    })?;
+                wanted.push(file.clone());
+            }
+
+            let forward = |tick: &runtime::net::Tick| {
+                send_tick(
+                    &on_tick,
+                    tick.stage,
+                    &tick.file_name,
+                    tick.received,
+                    tick.total,
+                    None,
+                );
+            };
+            let remote = runtime::net::RemoteSource::new(txn.resolved.resolver.clone(), &forward);
+
+            let report = |outcome: &runtime::delivery::FileOutcome| {
+                // 期望大小是 `Option`（随包 bootstrap 目录不登记它）：拿不到就报
+                // "不知道总量"，不是报 0（`total: None` 界面上是另一句话）
+                let size = wanted
+                    .iter()
+                    .find(|f| f.file_name == outcome.file_name)
+                    .and_then(|f| f.expected_size());
+                let stage = if outcome.ok {
+                    runtime::net::Stage::Done
+                } else {
+                    runtime::net::Stage::Failed
+                };
+                send_tick(
+                    &on_tick,
+                    stage,
+                    &outcome.file_name,
+                    size.unwrap_or(0),
+                    size,
+                    if outcome.ok {
+                        None
+                    } else {
+                        Some(outcome.message.clone())
+                    },
+                );
+            };
+
+            let outcomes = runtime::delivery::deliver_all(&root, &wanted, &remote, &report);
+            Ok(outcomes
+                .into_iter()
+                .map(|o| {
+                    /*
+                     * 成功项才有回执：字节刚落到落点，这里读回来算摘要。
+                     * 读不回来只影响这一格的回执 —— 不把已经成功的下载改判成失败。
+                     */
+                    let receipt = if o.ok {
+                        wanted
+                            .iter()
+                            .find(|f| f.file_name == o.file_name)
+                            .and_then(|f| {
+                                let mut got = match runtime::download::receipt_of(
+                                    &root,
+                                    f,
+                                    &txn.context,
+                                    false,
+                                ) {
+                                    Ok(got) => got,
+                                    Err(_) => {
+                                        tracing::warn!(
+                                            file = %o.file_name,
+                                            "下载成功但回执读不回来"
+                                        );
+                                        return None;
+                                    }
+                                };
+                                if place {
+                                    got.placed = place_after_download(&root, f);
+                                }
+                                Some(got)
+                            })
+                    } else {
+                        None
+                    };
+                    DownloadOutcomeDto {
+                        file_name: o.file_name,
+                        ok: o.ok,
+                        message: o.message,
+                        receipt,
+                    }
+                })
+                .collect())
+        })
+    });
+    task.await.map_err(|e| {
+        AppError::internal(messages::text("ui.ipc.catalog.065", &[])).with_detail(e.to_string())
+    })?
+}
+
+/// 「取回云端预设」的结果：这次取回没有 / 落成本地这份没有 / 我那份在哪
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchCloudDto {
+    /// 这次是不是真的从数据源取了一份回来（`false` = 本机已有当前版，一次网络都没发）
+    pub fetched: bool,
+    /// 这次是不是**新落了一份我自己的**（`false` = 我那份本来就在，一个字节都没动）
+    pub created: bool,
+    /// 本地那份的文件名（= 云端那个文件名，两份同名是设计：它就是这一份预设）
+    pub file_name: String,
+    /// 本地那份的落点（相对用户根：`presets-local/…`）—— 调用方要拿它去「使用」
+    pub path: String,
+    /* ------------------------------------------------------------------ *
+     * 撞名（2026-10-10）：本机已经有一份同名的 —— 默认**不动它**，把"谁占了
+     * 这个名字"与"同意导入会改成什么名字"交给界面问用户；用户同意后的那次调用
+     * 走 `rename_if_taken`，这两格重新变回 `null`。
+     * ------------------------------------------------------------------ */
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_name: Option<String>,
+    /// 这次下载的回执：三段身份 + 实际字节摘要 + 有没有校验 + 索引记没记上
+    pub receipt: runtime::download::DownloadReceipt,
+}
+
+/// **一个没被占的名字**：`<原名>-2<后缀>`、`<原名>-3<后缀>`……（2026-10-10 撞名复试采用）。
+///
+/// 后缀保持原样（后缀决定它是哪一类文件）；名字空间是 `presets-local/`
+/// 内一圈一圈往后找一个没人占的。上限之后照原名返回 —— 那时由写盘那一层的
+/// "落点已存在"闸去说话，不在这一层编故事。
+fn untaken_name(
+    user_root: &Path,
+    subdir: Option<&str>,
+    wanted: &str,
+    serial: Option<u64>,
+) -> String {
+    let path = std::path::Path::new(wanted);
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| wanted.to_owned());
+    let with = |n: u32| match path.extension() {
+        Some(ext) => format!("{stem}-{n}.{}", ext.to_string_lossy()),
+        None => format!("{stem}-{n}"),
+    };
+    let taken = |candidate: &str| {
+        let rel = match subdir {
+            Some(dir) => format!("{}/{dir}/{candidate}", crate::fsx::paths::LOCAL_DIR),
+            None => format!("{}/{candidate}", crate::fsx::paths::LOCAL_DIR),
+        };
+        crate::fsx::paths::resolve_in(user_root, &rel)
+            .map(|p| p.exists())
+            .unwrap_or(true)
+    };
+    /*
+     * 同一来源、不同发布代：优先 `<原名> (v22).toml`，让人一眼看出是哪一代；
+     * 同代重复下载仍走 `-2`。读不出旧文件来源序号时也退回 `-2`，不猜。
+     */
+    if let Some(serial) = serial {
+        let current_serial = match subdir {
+            Some(dir) => format!("{}/{dir}/{wanted}", crate::fsx::paths::LOCAL_DIR),
+            None => format!("{}/{wanted}", crate::fsx::paths::LOCAL_DIR),
+        };
+        let same_serial = crate::fsx::paths::resolve_in(user_root, &current_serial)
+            .ok()
+            .and_then(|p| runtime::local::source_of_file(&p))
+            .and_then(|src| src.latest_version().and_then(|v| v.serial))
+            == Some(serial);
+        if !same_serial {
+            let candidate = match path.extension() {
+                Some(ext) => format!("{stem} (v{serial}).{}", ext.to_string_lossy()),
+                None => format!("{stem} (v{serial})"),
+            };
+            if !taken(&candidate) {
+                return candidate;
+            }
+        }
+    }
+    for n in 2..=999u32 {
+        let candidate = with(n);
+        if !taken(&candidate) {
+            return candidate;
+        }
+    }
+    wanted.to_owned()
+}
+
+/// **把云端这一份预设取到本机** —— 资源库云端表那两个动作（「下载」/「更新」）共用的那一条。
+///
+/// # 它做的两件事（都幂等）
+///
+/// ```text
+///   ① 云端当前版的字节  没有（或盘上那份与目录对不上）→ 取回（同一条下载管道，旧份进 archive）
+///   ② 本地工作副本      presets-local/<原名>.toml 还没有 → 落一份（云端原文 + 来源记录那三行）
+///                      已经在了 → **一个字节都不动**（我改过的东西不许被云端原件顶掉）
+/// ```
+///
+/// # 它**不**做的事
+///
+/// **不碰「当前使用」**（2026-10-09 改判）。下载 / 更新是"把交付预设取到我机器上"，
+/// 使用是"把哪一份设为生效" —— 两件事分在两个表上：云端表只有下载 / 更新，
+/// 本地表那几行才有「使用」。偷偷替用户换掉正在用的那份，是这一轮要根治的毛病之一。
+///
+/// # 用户世界里的"一份"
+///
+/// 云端原件留在下载区（`<catalog.path>`），它是**内部数据** —— 隐藏 baseline 的来源、
+/// 也是"云端当前版"的唯一可信字节。用户看到的、能改的从始至终是 `presets-local/` 里那一份。
+#[tauri::command]
+pub async fn fetch_cloud_preset(
+    app: AppHandle,
+    file_name: String,
+    rename_if_taken: Option<bool>,
+) -> Result<FetchCloudDto, AppError> {
+    /* 同一份文件的取回同时只跑一次；占不到就报在途冲突，不动盘 */
+    let _guard = enter_download("cloud", &file_name).ok_or_else(|| {
+        AppError::invalid_argument(messages::text(
+            "ui.ipc.catalog.082",
+            &[("file_name", &file_name.to_string())],
+        ))
+        .with_message_code("E_CATALOG_FETCH_BUSY_001")
+    })?;
+    /* 句柄先留一份给自己：广播在任务之外发（阻塞任务里那把会被 move 进去） */
+    let app_handle = app.clone();
+    let task = tauri::async_runtime::spawn_blocking(move || {
+        traced("fetchCloudPreset", |_| {
+            let root = internal_root(&app_handle)?;
+            /* 联网功能关着 ⇒ 一个字节都不出网（见 runtime::online） */
+            runtime::online::require(&root)?;
+            let user = crate::fsx::paths::user_root(&app_handle)?;
+            let catalog = runtime::load_released_catalog(&root)?;
+            /* 索引与当前目录对一次：共享 SHA 直接认、目录里已经没有的 path 退出索引 */
+            if let Err(e) = runtime::delivery_index::sync(&root, &catalog) {
+                tracing::warn!("目录索引没对上当前目录（不影响下载）：{e}");
+            }
+            let file = catalog
+                .files
+                .iter()
+                .find(|f| f.file_name == file_name)
+                .ok_or_else(|| {
+                    AppError::not_found(messages::text(
+                        "ui.ipc.catalog.066",
+                        &[("file_name", &file_name.to_string())],
+                    ))
+                })?;
+            /*
+             * 事务开始时一次固定身份 + Resolver：下面取字节、写来源记录、发回执
+             * 都用这一份。中途换源只影响下一事务，不会出现"字节来自新源、记录写成旧源"。
+             *
+             * ★ 显式下载 = **真实联网取当前云端版**（2026-10-29 作者口径）。
+             *
+             * 不再有"盘上恰好有同 SHA 就复用"这条捷径：网络失败直接报错，绝不降级成
+             * 旧内容；取回来的字节 SHA/大小与目录登记值不一致由 `deliver` 拒绝落盘。
+             * 存储去重只发生在 `content/` 这一层（同 SHA 写一次），与"下没下过"无关。
+             */
+            let txn = runtime::download::begin_source_txn(&root, &catalog)?;
+            deliver_cloud_bytes(&root, file, &txn.resolved.resolver)?;
+            /*
+             * 这一代目录自报的发布身份（`catalogId` + `publishSerial`）。老目录没有 ⇒
+             * `None` ⇒ 来源记录不写那两行 ⇒ 判定走 `Unverified`。**不猜**成官方线。
+             */
+            let line = runtime::local::CatalogLine::of(&catalog);
+            /*
+             * 「这份是从哪下载的」= 事务开始时固定的那份身份（字节就是刚从它取的）。
+             * 目录四格（id / 序号 / revision / 发布时间）与云端原文 SHA 一起定格：
+             * 云端后来换代，这一格一个字都不改（= 界面的「本地版本时间」）。
+             * channel 来自已释放目录，已由 begin_source_txn 补进身份。
+             */
+            let identity = txn.context.source.clone();
+            let stamp = runtime::source_ledger::CatalogStamp {
+                catalog_id: catalog.catalog_id.as_deref(),
+                serial: catalog.publish_serial,
+                revision: &catalog.revision,
+                published_at: catalog.published_at.as_deref(),
+            };
+            let source_sha = file.expected_sha();
+            /*
+             * 回执、文件尾记录、落分支目录都用 txn 里那一份 context —— 与取字节的
+             * Resolver 同源，也是事务开始时固定的同一份（不再各读一次盘）。
+             */
+            let context = txn.context;
+            /*
+             * 落哪个文件夹：显式下载只跟**当前分支**有关（分支隔离）。
+             * 自建源没有 ref ⇒ `None` ⇒ 保持平铺布局。
+             */
+            let branch_dir = identity
+                .as_ref()
+                .map(|id| runtime::branch_dir::folder_for(&root, id))
+                .transpose()?
+                .flatten();
+
+            /* 云端原件是**内部**数据：它只用来落"本地那份"，绝不进用户世界 */
+            let rel = match &branch_dir {
+                Some(dir) => format!("{}/{dir}/{}", crate::fsx::paths::LOCAL_DIR, file.file_name),
+                None => format!("{}/{}", crate::fsx::paths::LOCAL_DIR, file.file_name),
+            };
+            let target = crate::fsx::paths::resolve_in(&user, &rel)?;
+            let created = !target.is_file();
+            let (file_name_here, path_here, taken_by, suggested_name, indexed) = if created {
+                let text = runtime::delivery::cloud_text(&root, file)?;
+                runtime::local::save_cloud_as_new_in(
+                    &user,
+                    branch_dir.as_deref(),
+                    file,
+                    &text,
+                    &file.file_name,
+                    identity.as_ref(),
+                    line.as_ref(),
+                )?;
+                /* ★ 原文镜像：下载**落盘之后**覆盖一份 —— 文件此刻就是云端那一版的原样，
+                「恢复默认值」退的就是它（见 `runtime::baseline` 模块头） */
+                let _ = runtime::baseline::refresh_origin_copy(&root, &user, &rel);
+                /* 来路账：记不上不影响下载本身，但回执里要如实说这一格没记上 */
+                let indexed = runtime::source_ledger::record_download(
+                    &root,
+                    &rel,
+                    identity.as_ref(),
+                    &file.file_name,
+                    &stamp,
+                    source_sha,
+                )
+                .is_ok();
+                (file.file_name.clone(), rel, None, None, indexed)
+            } else if rename_if_taken == Some(true) {
+                /*
+                 * 用户已经点了"导入"：自动改一个**没被占的**名字落一份新的。
+                 * 原来那份一个字节不动 —— 两份同名是不允许的，但两份内容并存是用户要的。
+                 */
+                let name = untaken_name(
+                    &user,
+                    branch_dir.as_deref(),
+                    &file.file_name,
+                    catalog.publish_serial,
+                );
+                let text = runtime::delivery::cloud_text(&root, file)?;
+                let dir = crate::fsx::paths::LOCAL_DIR;
+                let rel = match &branch_dir {
+                    Some(sub) => format!("{dir}/{sub}/{name}"),
+                    None => format!("{dir}/{name}"),
+                };
+                runtime::local::save_cloud_as_new_in(
+                    &user,
+                    branch_dir.as_deref(),
+                    file,
+                    &text,
+                    &name,
+                    identity.as_ref(),
+                    line.as_ref(),
+                )?;
+                /* 原文镜像同上一支 */
+                let _ = runtime::baseline::refresh_origin_copy(&root, &user, &rel);
+                /* 撞名另存也是从云端下载来的，照样记（用户看到的仍不是"拷贝"） */
+                let indexed = runtime::source_ledger::record_download(
+                    &root,
+                    &rel,
+                    identity.as_ref(),
+                    &file.file_name,
+                    &stamp,
+                    source_sha,
+                )
+                .is_ok();
+                (name, rel, None, None, indexed)
+            } else if local_is_current_version(&target, source_sha) {
+                /*
+                 * 本地已存在，而且那份的来源记录就指着云端当前版 —— 这次重复取回
+                 * 已经把云端字节刷新过（`deliver_cloud_bytes` 在上面跑过了），不必再
+                 * 落第二份、也不弹撞名问框。幂等落在"不生成第二份本地文件"这一层，
+                 * 显式下载真实联网那条口径不变。
+                 *
+                 * 来路账照记：界面认云端行靠账上这一条（`getLocalPresetIndex`），
+                 * 缺了它就会"本地已是最新、云端仍给下载"。`record_download` 按 path 覆盖，
+                 * 已有的那一条会被刷新而不是再添一份。
+                 */
+                let indexed = runtime::source_ledger::record_download(
+                    &root,
+                    &rel,
+                    identity.as_ref(),
+                    &file.file_name,
+                    &stamp,
+                    source_sha,
+                )
+                .is_ok();
+                (file.file_name.clone(), rel, None, None, indexed)
+            } else {
+                /* 默认：不动它 —— 把"谁占了 + 会改成什么"交给界面问 */
+                (
+                    file.file_name.clone(),
+                    rel.clone(),
+                    Some(rel),
+                    Some(untaken_name(
+                        &user,
+                        branch_dir.as_deref(),
+                        &file.file_name,
+                        catalog.publish_serial,
+                    )),
+                    false,
+                )
+            };
+            Ok(FetchCloudDto {
+                fetched: true,
+                created,
+                file_name: file_name_here,
+                path: path_here,
+                taken_by,
+                suggested_name,
+                receipt: runtime::download::receipt_of(&root, file, &context, indexed)?,
+            })
+        })
+    });
+    let dto = task.await.map_err(|e| {
+        AppError::internal(messages::text("ui.ipc.catalog.067", &[])).with_detail(e.to_string())
+    })??;
+    /*
+     * **一条广播都不发**：这条命令一个应用状态都不碰（不设当前使用、不碰草稿）——
+     * 变的只有盘上的字节。前端的「投递面」那一格由调用方在成功后自行广播
+     * （`deliveryState.ts::deliveryMutated()`，见 `usePresetData.fetchCloud`）。
+     */
+    Ok(dto)
+}
+
+/// **显式下载**：向选定的云端源请求当前文件，校验通过后落进内容仓库。
+///
+/// 没有"盘上已有就跳过"的捷径（2026-10-29 作者口径：下载就是下载）。
+/// 网络失败 / SHA 不符 / 大小不符都直接报错，不降级到本机旧内容。
+pub(super) fn deliver_cloud_bytes(
+    root: &Path,
+    file: &runtime::catalog::CatalogFile,
+    resolver: &runtime::resolver::SourceResolver,
+) -> Result<(), AppError> {
+    /* resolver 由调用方的事务快照给出，这里不再自己读当前选源 ——
+     * 否则"字节从新源取、身份记成旧源"的那道缝又回来了 */
+    /* 这条路不问进度（用户点的是"下载"）——水位没人听，打个空拍就行 */
+    let forward = |_tick: &runtime::net::Tick| {};
+    let remote = runtime::net::RemoteSource::new(resolver.clone(), &forward);
+    runtime::delivery::deliver(root, file, &remote)?;
+    Ok(())
+}
+
+/// 水位发货。**Channel 关了（调用方已经不再听）不是错误** —— 记一行 debug 就够，
+/// 不能因为没人听而把整次下载判失败
+fn send_tick(
+    on_tick: &Channel<DownloadTick>,
+    stage: runtime::net::Stage,
+    file_name: &str,
+    received: u64,
+    total: Option<u64>,
+    message: Option<String>,
+) {
+    if let Err(e) = on_tick.send(DownloadTick {
+        stage: stage.as_str().to_owned(),
+        file_name: file_name.to_owned(),
+        received,
+        total,
+        message,
+    }) {
+        tracing::debug!("下载进度送不出去（没人听了？）：{e}");
+    }
+}
+
+/// 下载区 / 交付区里的一份（盘当底账），给界面的形状。
+///
+/// 时间**全部来自事件**（`preset_events` 账 + 版本身份反查），mtime 不再上界面：
+///
+/// - `downloaded_unix` / `replaced_unix` —— 这份字节是「下载」进来的还是「替换」上去的
+///   （两个事件至多一个在；都没有 = 认不出出身的字节，不记账不猜，界面照实「未知」）；
+/// - `published_at` —— 这份字节属于哪一代目录、那一代什么时候发布的（反查版本链；
+///   链建立之前的版本查不到 = `null`）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnDiskFileDto {
+    pub file_name: String,
+    pub downloaded_unix: Option<u64>,
+    pub replaced_unix: Option<u64>,
+    pub published_at: Option<String>,
+    /// 盘上这份的指纹（「下载」那一格读它，答的是"我手上是哪一版"）
+    pub sha256: String,
+    /// 盘上那份文件的 mtime（「本地修改时间」那一格；读不到 = `null`，不编）
+    pub local_modified_unix: Option<u64>,
+}
+
+/// 已经下载到下载区的文件（盘就是底账：文件在且 SHA 对得上才算数），带它的事件时间
+#[tauri::command]
+pub async fn get_downloaded_files(app: AppHandle) -> Result<Vec<OnDiskFileDto>, AppError> {
+    traced("getDownloadedFiles", |_| {
+        let root = internal_root(&app)?;
+        let catalog = runtime::load_released_catalog(&root)?;
+        Ok(runtime::delivery::downloaded_entries(&root, &catalog)
+            .into_iter()
+            .map(|e| OnDiskFileDto {
+                file_name: e.file_name,
+                downloaded_unix: e.downloaded_unix,
+                replaced_unix: e.replaced_unix,
+                published_at: e.published_at,
+                sha256: e.sha256,
+                local_modified_unix: e.local_modified_unix,
+            })
+            .collect())
+    })
+}
+
+/// 有更新的文件（盘上在、字节与目录不一样），带它的事件时间。
+/// "更新"就是对这些再跑一遍下载——旧份自动归档，没有单独的更新代码路径
+#[tauri::command]
+pub async fn get_stale_files(app: AppHandle) -> Result<Vec<OnDiskFileDto>, AppError> {
+    traced("getStaleFiles", |_| {
+        let root = internal_root(&app)?;
+        let catalog = runtime::load_released_catalog(&root)?;
+        Ok(runtime::delivery::stale_entries(&root, &catalog)
+            .into_iter()
+            .map(|e| OnDiskFileDto {
+                file_name: e.file_name,
+                downloaded_unix: e.downloaded_unix,
+                replaced_unix: e.replaced_unix,
+                published_at: e.published_at,
+                sha256: e.sha256,
+                local_modified_unix: e.local_modified_unix,
+            })
+            .collect())
+    })
+}
+
+/// 盘上这一份**认得出是哪一版吗**（第三圈第 6 层：SHA 报警）。
+///
+/// `getStaleFiles` 只回答"盘上的字节与目录不一致"，而那可能是三件不同的事 ——
+/// 这一条把那三件分开，并且**只列有事的**（没下载 / 与目录一致的两种不出现）：
+///
+///   `old`        = 认得出它是云端的某一版旧版（归档里有它字节，或被归档的旧目录登记过）
+///   `tampered`   = 目录、归档、旧目录都对不上 —— 这台机器上查不出它属于哪一版
+///
+/// **它与"云端有更新"是两件事**：后者是 [`check_remote_update`]（比目录指纹），
+/// 与本机这一份的字节无关。别把两者混成一句「需更新」—— 用户因此既不知道自己的
+/// 文件是不是被改过，也不知道该不该等更新。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliveryTrustDto {
+    pub file_name: String,
+    pub verdict: String,
+    /// `old` 且归档区里有它字节时给（`archive/delivery/mkp/presets/A1-fast.toml`）—— 界面据此
+    /// 把那一版旧正文读出来给人对。被旧目录登记、归档里没字节的那种是 `null`
+    pub archived_path: Option<String>,
+}
+
+#[tauri::command]
+pub async fn get_delivery_trust(app: AppHandle) -> Result<Vec<DeliveryTrustDto>, AppError> {
+    traced("getDeliveryTrust", |_| {
+        let root = internal_root(&app)?;
+        let catalog = runtime::load_released_catalog(&root)?;
+        Ok(runtime::delivery::trust_entries(&root, &catalog)
+            .into_iter()
+            .map(|e| DeliveryTrustDto {
+                file_name: e.file_name,
+                verdict: match e.trust {
+                    runtime::delivery::FileTrust::OldVersion => "old",
+                    // Absent / Current 在 `trust_entries` 里就滤掉了，到不了这里
+                    _ => "tampered",
+                }
+                .to_owned(),
+                archived_path: e.archived_path,
+            })
+            .collect())
+    })
+}
+
+/// 归档区里的一份旧版本（给界面看的形状）。
+///
+/// 两个时间**各是各，永不互相顶替**（2026-10-06 预设事件时间模型）：
+///
+/// - `published_at` = 这一版**在云端发布**的时刻（`ReleasePublished`，反查版本出身）；
+/// - `replaced_unix` = 被换下来的时刻（`DeliveryReplaced.at`，事件账）。
+///
+/// 以前只有一个 mtime 顶在唯一的时间位上 —— 用户看到的就是"我动它的时刻"，
+/// 不是"这一版发布的时候"。现在两个都给，查不到的照实 `null`（不拿"现在"顶）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivedFileDto {
+    /// 相对内部根的路径（`archive/delivery/mkp/presets/A1-fast.toml`）—— 读正文时把它交回来
+    pub path: String,
+    pub file_name: String,
+    pub size: u64,
+    /// 这份旧字节的指纹 —— 事件账（`DeliveryReplaced.old_sha256`）与版本出身的对号键
+    pub sha256: String,
+    /// 这一版在云端发布过的时刻（RFC3339）。**链建立之前的版本查不到 = `null`**
+    /// —— 界面照实「未知（早于版本记忆）」
+    pub published_at: Option<String>,
+    /// 被换下来的时刻（UTC epoch 秒）= `DeliveryReplaced.at`。账前档案建账时已补记；
+    /// `null` = 账上没有（建账时读不动它），照实「未知」
+    pub replaced_unix: Option<u64>,
+    /// 认得出是谁的旧版本就给；**认不出照实留空**（目录里已经没有这一份了：换源 / 下线）
+    pub machine_id: Option<String>,
+    pub version_id: Option<String>,
+    pub kind: Option<String>,
+}
+
+/// 归档区里有什么（云端文件换版本时，被换下来的那一份）。
+///
+/// 归档**不是用户修改历史**：它是云端版本生命周期的一部分 —— 换版本时旧份进
+/// `archive/`（保留最早一份，不覆盖、不删）。用户改出来的东西是**另一条线**
+/// （另存成另一份文件），永远不回写云端原件。
+///
+/// 这条读只回答"盘上躺着哪些旧版本、认得出是谁的"：**不提供删除、不提供恢复**
+/// （那是归档管理的活，这一层不做）。
+#[tauri::command]
+pub async fn get_archived_files(app: AppHandle) -> Result<Vec<ArchivedFileDto>, AppError> {
+    traced("getArchivedFiles", |_| {
+        let root = internal_root(&app)?;
+        let catalog = runtime::load_released_catalog(&root)?;
+        let prefix = format!("{}/", runtime::paths::ARCHIVE_DIR);
+        /* 事件账读一次（读不到/坏档 = 空表，替换时间照实「未知」） */
+        let events = runtime::delivery::load_events(&root, &catalog);
+        Ok(runtime::delivery::archived_files(&root)
+            .into_iter()
+            .map(|a| {
+                /* 认人靠"同位"：`archive/delivery/mkp/presets/x.toml` ↔ 目录里的
+                `delivery/mkp/presets/x.toml`（同形，新字节）。**不解析文件名**去猜机型
+                版本 —— 名字规则将来会变，而"归档这份与目录里哪一份同位"
+                是一个不需要额外知识的事实 */
+                let rel = a.path.strip_prefix(&prefix);
+                let known = rel.and_then(|rel| catalog.files.iter().find(|f| f.path == rel));
+                let machine_id = known.map(|f| f.machine_id.clone());
+                let version_id = known.map(|f| f.version_id.clone());
+                let kind = known.map(|f| f.kind.clone());
+                /* 两个时间各查各的，互不顶替：
+                 * - 替换时间 = 事件账里（同位路径 + 这份旧字节指纹）那条 `DeliveryReplaced.at`；
+                 * - 云端发布 = 版本身份反查（这一版登记在哪代目录、那代何时发布） */
+                let replaced_unix = rel.and_then(|rel| {
+                    runtime::preset_events::replaced_at_of(&events, rel, &a.sha256)
+                });
+                let published_at = if a.sha256.is_empty() {
+                    None
+                } else {
+                    runtime::delivery::generation_of_sha(&root, &a.sha256)
+                        .and_then(|g| g.published_at)
+                };
+                ArchivedFileDto {
+                    path: a.path,
+                    file_name: a.file_name,
+                    size: a.size,
+                    sha256: a.sha256,
+                    published_at,
+                    replaced_unix,
+                    machine_id,
+                    version_id,
+                    kind,
+                }
+            })
+            .collect())
+    })
+}
+
+/// 读归档区里某一份旧版本的正文（旧版 TOML）。
+///
+/// **只认归档区**：入参是 [`get_archived_files`] 给的那个相对路径，这里再核一次前缀
+/// 并过防穿越 —— 归档区之外的东西这条读一概不碰（下载区有它自己那条读）。
+/// 只服务文本类资源：不是 UTF-8 就如实报错，不猜编码。
+#[tauri::command]
+pub async fn read_archived_text(app: AppHandle, path: String) -> Result<String, AppError> {
+    let task = tauri::async_runtime::spawn_blocking(move || {
+        traced("readArchivedText", |_| {
+            let root = internal_root(&app)?;
+            let rel = path.trim_start_matches('/').to_owned();
+            let prefix = format!("{}/", runtime::paths::ARCHIVE_DIR);
+            if !rel.starts_with(&prefix) {
+                return Err(AppError::invalid_argument(messages::text(
+                    "ui.ipc.catalog.068",
+                    &[("prefix", &prefix.to_string()), ("rel", &rel.to_string())],
+                )));
+            }
+            let target = crate::fsx::paths::resolve_in(&root, &rel)?;
+            let bytes = std::fs::read(&target).map_err(|_| {
+                AppError::not_found(messages::text(
+                    "ui.ipc.catalog.069",
+                    &[("rel", &rel.to_string())],
+                ))
+            })?;
+            String::from_utf8(bytes).map_err(|_| {
+                AppError::corrupted(messages::text(
+                    "ui.ipc.catalog.070",
+                    &[("rel", &rel.to_string())],
+                ))
+            })
+        })
+    });
+    task.await.map_err(|e| {
+        AppError::internal(messages::text("ui.ipc.catalog.071", &[])).with_detail(e.to_string())
+    })?
+}
+
+/* ---------- 删除（作者裁决 2026-10-06：一切皆可删） ---------- */
+
+/// **删除本机那份交付预设文件**（作者裁决 2026-10-06：一切皆可删）。
+///
+/// 删了它回到「未下载」，随时可以从云端重新下载（字节有目录 SHA 锚定，零数据损失）。
+/// 删之前把属于这一份的**状态**一并清掉：使用中指针（云端线认文件名）撤下、
+/// 没保存的草稿一并丢弃 —— 界面确认框讲清这一步。事件账与归档**不动**（历史事实）。
+#[tauri::command]
+pub async fn delete_delivery_file(app: AppHandle, file_name: String) -> Result<(), AppError> {
+    traced("deleteDeliveryFile", |_| {
+        let root = internal_root(&app)?;
+        let catalog = runtime::load_released_catalog(&root)?;
+        let active = runtime::app_state::active_preset(&root)?;
+        let draft = runtime::app_state::draft(&root)?;
+        let mut state_cleared = false;
+        if active.as_ref().is_some_and(|a| {
+            a.origin == runtime::state::ActiveOrigin::Preset && a.file_name == file_name
+        }) {
+            runtime::app_state::clear_active_preset(&root)?;
+            state_cleared = true;
+        }
+        if draft
+            .as_ref()
+            .is_some_and(|d| d.subject() == runtime::state::DraftSubject::preset(&file_name))
+        {
+            runtime::app_state::clear_draft(&root)?;
+            state_cleared = true;
+        }
+        runtime::delivery::delete_downloaded(&root, &catalog, &file_name)?;
+        /* 备注覆盖跟着删（「删了重新下载就回到工作台的备注」；删账失败不拦删除） */
+        if let Some(user_root) = crate::fsx::paths::user_root(&app).ok().as_deref() {
+            if let Some(f) = catalog.files.iter().find(|f| f.file_name == file_name) {
+                let _ = runtime::remarks::remove(user_root, &f.path);
+            }
+        }
+        if state_cleared {
+            super::notify_app_state(&app);
+        }
+        Ok(())
+    })
+}
+
+/// **删除归档区里的一份旧版本**（作者裁决 2026-10-06：允许删，代价讲清 ——
+/// 云端只有最新版，这一版删了就找不回）。版本链与事件账**不动**
+/// （历史事实，不是这份文件的附属）。
+#[tauri::command]
+pub async fn delete_archived_file(app: AppHandle, path: String) -> Result<(), AppError> {
+    traced("deleteArchivedFile", |_| {
+        let root = internal_root(&app)?;
+        runtime::delivery::delete_archived(&root, &path)
+    })
+}
+
+/// **用回这一版**（旧版本抽屉里那颗按钮）：把归档那份旧字节重新变成"本机这一版"。
+///
+/// 只动本机：目录登记、版本链、事件账一个都不碰 —— 于是换回来之后这一份会被认成
+/// 「旧版本」（`FileTrust::OldVersion`），界面上照实显示、点「下载」就能换回当前版。
+/// 已经放入切片器的那份跟着换（与下载新版同一条规矩：只换已放入的）。
+#[tauri::command]
+pub async fn restore_archived_file(app: AppHandle, path: String) -> Result<(), AppError> {
+    let task = tauri::async_runtime::spawn_blocking(move || {
+        traced("restoreArchivedFile", |_| {
+            let root = internal_root(&app)?;
+            let catalog = runtime::load_released_catalog(&root)?;
+            runtime::delivery::restore_archived(&root, &catalog, &path)?;
+            let rel = path
+                .strip_prefix(&format!("{}/", runtime::paths::ARCHIVE_DIR))
+                .unwrap_or(&path);
+            if let Some(file) = catalog.files.iter().find(|f| f.path == rel) {
+                sync_placed_copy(&root, file);
+            }
+            Ok(())
+        })
+    });
+    task.await.map_err(|e| {
+        AppError::internal(messages::text("ui.ipc.catalog.513", &[])).with_detail(e.to_string())
+    })?
+}
+
+/* ---------- 使用中指针（第一圈 ⑤：用户状态的第一个真数据） ---------- */
+
+/// 给界面的使用中状态：指针 + 认得出的机型/版本 + 文件是否还是当时那份
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivePresetDto {
+    /// 这一份住在哪条线上（`cloud` / `local`）—— 云端线与用户线**都能成为使用中**
+    pub origin: runtime::state::ActiveOrigin,
+    pub file_name: String,
+    /// 用户线的落点（相对用户根）；云端线是 `null`（落点由目录给）
+    pub path: Option<String>,
+    pub sha256: String,
+    /// 认不出是哪台机型的哪一版时是空串（用户自己那份没有来源记录、或目录里已经没有来源那份）
+    pub machine_id: String,
+    pub version_id: String,
+    /// 盘上的文件还是不是应用时刻的那份。
+    ///
+    /// 两条线上它的意思不一样：云端线正常恒 true（`mkp/` 是只读区）；用户线**用户自己
+    /// 又改了那份**时是 false —— 那是正常事（那份是他的），不是"这份配置坏了"。
+    pub intact: bool,
+}
+
+fn active_dto(
+    internal_root: &Path,
+    user_root: &Path,
+    catalog: &runtime::Catalog,
+    state: runtime::state::ActivePreset,
+) -> ActivePresetDto {
+    use runtime::state::ActiveOrigin;
+    let (machine_id, version_id) = match state.origin {
+        ActiveOrigin::Preset => {
+            let listed = catalog
+                .files
+                .iter()
+                .find(|f| f.file_name == state.file_name);
+            (
+                listed.map(|f| f.machine_id.clone()).unwrap_or_default(),
+                listed.map(|f| f.version_id.clone()).unwrap_or_default(),
+            )
+        }
+        ActiveOrigin::Local => {
+            /*
+             * 用户那份**自己说了**它从哪台机型的哪一版派生（来源记录写在文件头），
+             * 这里只把那个来源翻成机型 / 版本。认不出来就留空 —— 不猜一个。
+             */
+            let lineage = state
+                .path
+                .as_deref()
+                .and_then(|rel| crate::fsx::paths::resolve_in(user_root, rel).ok())
+                .and_then(|path| runtime::local::source_of_file(&path));
+            let source = runtime::local::source_file_in(catalog, lineage.as_ref());
+            (
+                source.map(|f| f.machine_id.clone()).unwrap_or_default(),
+                source.map(|f| f.version_id.clone()).unwrap_or_default(),
+            )
+        }
+    };
+    ActivePresetDto {
+        origin: state.origin,
+        path: state.path.clone(),
+        intact: runtime::state::active_matches_disk(internal_root, user_root, catalog, &state),
+        file_name: state.file_name,
+        sha256: state.sha256,
+        machine_id,
+        version_id,
+    }
+}
+
+/// 当前使用的是哪一份。`null` = 还没用任何一份（合法状态，不是错误）
+#[tauri::command]
+pub async fn get_active_preset(app: AppHandle) -> Result<Option<ActivePresetDto>, AppError> {
+    traced("getActivePreset", |_| {
+        let root = internal_root(&app)?;
+        let user = crate::fsx::paths::user_root(&app)?;
+        let catalog = runtime::load_released_catalog(&root)?;
+        match runtime::app_state::active_preset(&root)? {
+            None => Ok(None),
+            Some(state) => Ok(Some(active_dto(&root, &user, &catalog, state))),
+        }
+    })
+}
+
+/// 「使用这一份」。**两条线共用这一个入口**（作者 2026-10-02 定的第七层）：
+/// 交付预设文件与用户自己那份都是真的 Preset，**"只读"是文件归属的属性，
+/// 不是"能不能被使用"的属性** —— 所以这里只有"按来源定位 + 各自的可信度判定"，
+/// 没有两套 Preset 模型、也没有第二个写指针的口。
+///
+/// 全局唯一：产品规则定死了同一时刻只能有一份处于已应用状态，构造上就是"一个文件"。
+///
+/// 两条线各自的**入口闸**（都在盘上真的读一遍，不靠界面拦）：
+///
+/// ```text
+/// cloud  目录里有这一份 + 盘上字节与目录登记逐字节一致（没下载 / 被改过 / 是旧版本 —— 都不许应用）
+/// local      落点必须在 `presets-local/` 那一格里 + 盘上真有 + 能读成一份 TOML
+///           （第九层的**文件级**检查；**不看 SHA** —— 用户自己改过是正常事，
+///           能不能用看"现在还能不能读"，见 `runtime::local::read_preset_text`）
+/// ```
+#[tauri::command]
+pub async fn apply_active_preset(
+    app: AppHandle,
+    file_name: String,
+    origin: Option<runtime::state::ActiveOrigin>,
+    path: Option<String>,
+) -> Result<ActivePresetDto, AppError> {
+    let dto = traced("applyActivePreset", |_| {
+        use runtime::state::ActiveOrigin;
+        let root = internal_root(&app)?;
+        let user = crate::fsx::paths::user_root(&app)?;
+        let catalog = runtime::load_released_catalog(&root)?;
+
+        /*
+         * ★ 这里**不记学习账**（2026-10-17 晚改口径）：作者的原话是「不是使用就增加，
+         *   是后处理才加」—— 计数点在钩子那一趟（`hook.rs` 载入 IR 之后）。
+         *   "应用了一份"只是把它设成当前预设，不等于拿它跑过后处理。
+         *
+         * 校验与落指针都在 `runtime::apply`（应用事务）里，这一层只做参数转换。
+         */
+        let target = match origin.unwrap_or_default() {
+            ActiveOrigin::Preset => runtime::apply::ApplyTarget::Preset {
+                file_name: &file_name,
+            },
+            ActiveOrigin::Local => {
+                let rel = path.as_deref().ok_or_else(|| {
+                    AppError::invalid_argument(messages::text("ui.ipc.catalog.075", &[]))
+                })?;
+                runtime::apply::ApplyTarget::Local {
+                    file_name: &file_name,
+                    rel,
+                }
+            }
+        };
+        let receipt = runtime::apply::apply(&root, &user, &catalog, target)?;
+
+        Ok(active_dto(&root, &user, &catalog, receipt.active))
+    })?;
+    /* AppState 的写命令成功 → 广播（docs/APP-STATE.md §3.5），订阅者据此刷新 */
+    super::notify_app_state(&app);
+    Ok(dto)
+}
+
+/// 撤销使用。幂等：本来就没在用也不报错
+#[tauri::command]
+pub async fn clear_active_preset(app: AppHandle) -> Result<(), AppError> {
+    traced("clearActivePreset", |_| {
+        let root = internal_root(&app)?;
+        runtime::app_state::clear_active_preset(&root)?;
+        super::notify_app_state(&app);
+        Ok(())
+    })
+}
+
+/* ---------- 检查 / 应用更新（两端共用契约的消费者侧） ---------- */
+
+/// 给界面的更新检查结果
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteUpdateDto {
+    pub up_to_date: bool,
+    pub local_revision: String,
+    pub remote_revision: String,
+    /// 本构建读不读得懂这一代远端目录（能力优先、版本兜底，见 `runtime::structure::can_read`）。
+    /// ★ 与 `upToDate` 回答的是两件不同的事（"有没有更新" vs "读不读得懂"）。
+    pub readable: bool,
+}
+
+/// 对远端目录检查更新：**清单从数据源来**（`<base>/catalog.json`），与文件本体同一个
+/// 地址概念——不会出现"清单在这个源、文件在另一个源"的错位。比较逻辑见 [`runtime::update`]。
+#[tauri::command]
+pub async fn check_remote_update(app: AppHandle) -> Result<RemoteUpdateDto, AppError> {
+    /* 「自动检查软件更新」挂在**成功**之后（A 方案）：拉目录本来就要联网，顺路多问一句
+     * release.json。放在独立的阻塞任务里，不拖慢这次目录检查；失败/离线一律静默。
+     * 不进启动 / 首屏路径（铁律 2）。见 runtime::update_check 的模块头。 */
+    let notify_app = app.clone();
+    let task = tauri::async_runtime::spawn_blocking(move || {
+        traced("checkRemoteUpdate", |_| {
+            let root = internal_root(&app)?;
+            /* 联网功能关着 ⇒ 连目录都不问（见 runtime::online） */
+            runtime::online::require(&root)?;
+            let resolved = runtime::source::resolve_source(&root)?;
+            let bytes = runtime::net::get_catalog(&resolved.catalog_url()?)?;
+            let remote = runtime::Catalog::parse(&bytes)?;
+            let local = runtime::load_released_catalog(&root)?;
+            let r = runtime::update::check(&local, &remote);
+            Ok(RemoteUpdateDto {
+                up_to_date: r.up_to_date,
+                local_revision: r.local_revision,
+                remote_revision: r.remote_revision,
+                readable: r.readable,
+            })
+        })
+    });
+    let out: Result<RemoteUpdateDto, AppError> = task.await.map_err(|e| {
+        AppError::internal(messages::text("ui.ipc.catalog.077", &[])).with_detail(e.to_string())
+    })?;
+    if out.is_ok() {
+        let usage_app = notify_app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            runtime::update_check::maybe_check_after_catalog(&notify_app);
+        });
+        /* 匿名使用统计：一天最多报一次「今天用过」（见 runtime::usage_ping 的模块头）。
+        与上面那趟同一个触发点 —— 拉目录本来就要联网，顺路；失败静默，不进启动路径。 */
+        tauri::async_runtime::spawn_blocking(move || {
+            if let Ok(root) = internal_root(&usage_app) {
+                runtime::usage_ping::maybe_ping(&root);
+            }
+        });
+    }
+    out
+}
+
+/// 应用远端目录：旧目录归档（release 管道）、新目录生效。之后 Stale 文件照常出现在
+/// 「有更新」里，用既有的下载管道拉新——更新没有第三条路径。
+///
+/// ★ **读不懂就不采用**：远端这一代结构本构建读不了时（[`runtime::structure::can_read`] 为假），
+/// 这里返回 [`AppError::not_supported`]，**在 `release_bytes` 之前就退出** —— 不落盘、不归档、
+/// 本机目录零改动。"不下载不使用"的落点就在这里（作者定的产品规则 B/C）。
+#[tauri::command]
+pub async fn apply_remote_update(app: AppHandle) -> Result<String, AppError> {
+    let task = tauri::async_runtime::spawn_blocking(move || {
+        traced("applyRemoteUpdate", |_| {
+            let root = internal_root(&app)?;
+            /* 联网功能关着 ⇒ 不换目录（见 runtime::online） */
+            runtime::online::require(&root)?;
+            let resolved = runtime::source::resolve_source(&root)?;
+            let bytes = runtime::net::get_catalog(&resolved.catalog_url()?)?;
+            let remote = runtime::Catalog::parse(&bytes)?;
+
+            /* 先判定再落盘：读不懂就整次拒绝，盘上那份目录一个字节都不动。
+            message 只写用户能懂的话 —— 结构签名 / 最低版本这些词不许出现在这里（禁区） */
+            if !runtime::structure::can_read(
+                &remote.structure_signature,
+                remote.min_client_version.as_deref(),
+            ) {
+                return Err(
+                    AppError::not_supported(messages::text("ui.ipc.catalog.078", &[])).with_detail(
+                        format!(
+                            "远端目录结构签名 {} 本构建读不了（minClient={:?}）",
+                            remote.structure_signature, remote.min_client_version
+                        ),
+                    ),
+                );
+            }
+
+            /* ★ 换代顺序（规则③，2026-10-29）：**先入库 → 再换目录 → 最后换索引 / 清理**。
+             *
+             * 换目录会把旧交付面归档、并把目录里没有的 path 从索引里删掉。若某一版只在
+             * `archive/` 里躺着、`content/` 里没有，换完就再没有"它曾经是哪一版"的记录。
+             * 这里先把它补进内容仓库；补不进去就**停在旧目录**（宁可不换，也不让旧版丢）。 */
+            let before = runtime::delivery_index::load(&root);
+            runtime::content::ensure_referenced(&root, &before).map_err(|e| {
+                AppError::io(messages::text("ui.runtime.content.508", &[]))
+                    .with_detail(e.to_string())
+            })?;
+
+            let report = runtime::release::release_bytes(&root, &bytes)?;
+
+            /* 索引按新目录收口（换代只换索引，不动内容），随后按引用清理内容仓库。
+            这两步是**附加信息**：失败只告警 —— 目录已经换好，这里红了不该让用户以为没换。 */
+            if let Err(e) = runtime::delivery_index::sync(&root, &remote) {
+                tracing::warn!("目录索引收口失败（不影响这一次换代）：{e}");
+            }
+            match runtime::content::gc(&root) {
+                Ok(0) => {}
+                Ok(n) => tracing::info!(removed = n, "换代后清理了没人引用的云端原文"),
+                Err(e) => tracing::warn!("清理内容仓库失败：{e}"),
+            }
+
+            Ok(report.summary())
+        })
+    });
+    task.await.map_err(|e| {
+        AppError::internal(messages::text("ui.ipc.catalog.079", &[])).with_detail(e.to_string())
+    })?
+}
+
+/* ---------- 软件更新（`release.json`）—— 与预设数据**两条链** ---------- */
+
+/// 当前客户端版本号（构建期 `CARGO_PKG_VERSION`，唯一真值）。
+///
+/// 设置页「软件更新」块要显示"当前版本 → 最新版本"，这是它拿"当前版本"的唯口子 ——
+/// 版本号**不许在前端再写一遍**（那是第二处真值）。
+#[tauri::command]
+pub async fn get_app_version() -> Result<String, AppError> {
+    Ok(runtime::structure::APP_VERSION.to_owned())
+}
+
+/// 当前是哪一档安装形态：`portable`（绿色版，exe 旁边有 `app-data`）/ `installed`。
+/// 设置页把它摆在版本号旁边 —— 两档的更新链不同，用户得知道自己跑的是哪一档。
+#[tauri::command]
+pub fn get_install_flavor() -> Result<String, AppError> {
+    Ok(if crate::fsx::paths::is_portable_install() {
+        "portable"
+    } else {
+        "installed"
+    }
+    .to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_download_key_is_exclusive_until_the_guard_drops() {
+        let first = enter_download("cloud", "A1.toml").expect("第一次占位成功");
+        assert!(
+            enter_download("cloud", "A1.toml").is_none(),
+            "同键在途必须挡住"
+        );
+        /* 不同动作 / 不同目标互不挡 */
+        assert!(enter_download("runtime", "A1.toml").is_some());
+        assert!(enter_download("cloud", "B1.toml").is_some());
+        drop(first);
+        assert!(
+            enter_download("cloud", "A1.toml").is_some(),
+            "释放后可以再进"
+        );
+    }
+
+    #[test]
+    fn local_is_current_version_reads_the_source_record_not_the_body() {
+        let dir = std::env::temp_dir().join(format!(
+            "mkpse-idempotent-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("A1.toml");
+        let sha = "abc123";
+        let text = format!(
+            "# A1\n[x]\ny = 1\n\n[mkp_source]\nschema = 1\n\
+             [[mkp_source.history]]\nkind = \"download\"\nsha256 = \"{sha}\"\n"
+        );
+        crate::fsx::atomic::atomic_write(&target, text.as_bytes()).unwrap();
+
+        assert!(local_is_current_version(&target, Some(sha)));
+        assert!(!local_is_current_version(&target, Some("other")));
+        assert!(!local_is_current_version(&target, None));
+        /* 没有来源记录的普通文件不算当前版 */
+        let plain = dir.join("plain.toml");
+        crate::fsx::atomic::atomic_write(&plain, b"[x]\ny = 1\n").unwrap();
+        assert!(!local_is_current_version(&plain, Some(sha)));
+        /* 文件不存在也不算 */
+        assert!(!local_is_current_version(
+            &dir.join("missing.toml"),
+            Some(sha)
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

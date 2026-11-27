@@ -35,6 +35,10 @@ for f in $(git -c core.quotepath=false diff --cached --name-only --diff-filter=A
     .env*|*.pem|*.p12|id_rsa*) secret_hits="$secret_hits  $f
 "; continue ;;
   esac
+  # 资产与测试夹具天生就大：它们是数据，不是源码
+  case "$f" in
+    presets/assets/*|crates/*/tests/fixtures/*|apps/*/dist/*) continue ;;
+  esac
   size=$(git cat-file -s ":$f" 2>/dev/null) || size=0
   if [ "$size" -gt 2097152 ]; then
     big_hits="$big_hits  $f  （$((size / 1024)) KB）

@@ -3,18 +3,32 @@ resolver = "2"
 members = [
     "crates/core",
     "crates/cli",
+    "crates/preset",
+    "crates/postprocess",
     "apps/client/src-tauri",
     "apps/workbench/src-tauri",
 ]
 
 [workspace.package]
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 license = "MIT"
-rust-version = "1.77"
+rust-version = "1.97"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 ureq = { version = "2", default-features = false, features = ["tls"] }
+toml = "0.8"
+toml_edit = { version = "0.22", features = ["serde"] }
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tempfile = "3"
+flate2 = "1"
+clap = { version = "4", features = ["derive"] }
+ctrlc = "3"

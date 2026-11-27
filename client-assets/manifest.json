@@ -1,0 +1,60 @@
+{
+  "v": 1,
+  "source": "presets/assets.toml",
+  "assets": [
+    {
+      "id": "bambu-lab-logo",
+      "path": "brands/bambu-lab-logo.svg",
+      "sha256": "ce6f50ded752cd0804158876bae14dfe10800a3fb6dd4831cbe0ad2f78ce2e59",
+      "bytes": 3862
+    },
+    {
+      "id": "guide-open-with-dark",
+      "path": "guides/open-with-dark.rendered.webp",
+      "sha256": "6d1b84a3507a3fc562cd4a009287455845dfca623598ae58b9cbdf8069e40236",
+      "bytes": 216134
+    },
+    {
+      "id": "guide-open-with-light",
+      "path": "guides/open-with-light.rendered.webp",
+      "sha256": "ec3b7073677bf55ca212f47db2ee72cae1a350efc1369aacc8e50b7a8080b775",
+      "bytes": 200766
+    },
+    {
+      "id": "a1-image",
+      "path": "printers/a1.webp",
+      "sha256": "cf0f0670e68d6bf169d03c17d80be4ed3c8ca550440930417fb330d4fdec7c84",
+      "bytes": 106720
+    },
+    {
+      "id": "a1_mini-variant-image",
+      "path": "printers/a1mini-variant.webp",
+      "sha256": "4593c977c32bc53ce4742ee94ad57a13ab257e8e4fa816396895c6c162e8f83d",
+      "bytes": 57220
+    },
+    {
+      "id": "a1_mini-image",
+      "path": "printers/a1mini.webp",
+      "sha256": "e056ccfca8dbc2cf446c60dc83abb9f82be8caf574b75205bde6f41453e34b37",
+      "bytes": 100824
+    },
+    {
+      "id": "p1s-image",
+      "path": "printers/p1s.webp",
+      "sha256": "3013055b4131eb0ed0308a657b12d2ea8b13f5a197a6c6b45538f4a6f3fb484a",
+      "bytes": 56658
+    },
+    {
+      "id": "p2s-image",
+      "path": "printers/p2s.webp",
+      "sha256": "b8691cb00b0eb06a5efb14c9b4a29714d045c50fb973ab3046ce765bc441c63b",
+      "bytes": 134384
+    },
+    {
+      "id": "x1c-image",
+      "path": "printers/x1c.webp",
+      "sha256": "c006e6e764cabd3ff919abe7d940a4a30b5515ac09678cf67cebda05d7e9b1f5",
+      "bytes": 166116
+    }
+  ]
+}

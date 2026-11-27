@@ -2,14 +2,14 @@
   "schema": 1,
   "channel": "base",
   "serial": 2,
-  "revision": "e480c8ab4b936f42",
-  "catalogRevision": "754a95fc693e68eb",
+  "revision": "681908d567e58670",
+  "catalogRevision": "f7a85d09c67cb961",
   "clientVersionRange": ">=0.1.0 <0.3.0",
   "structureSignature": "demo-1",
   "minClientVersion": "0.1.0",
   "recommended": true,
-  "generatedAt": "2026-11-27T07:56:50Z",
-  "publishedAt": "2026-11-27T07:56:50Z",
+  "generatedAt": "2026-11-27T10:36:06Z",
+  "publishedAt": "2026-11-27T10:36:06Z",
   "machines": [
     {
       "id": "a1",
@@ -34,29 +34,8 @@
       ]
     }
   ],
-  "assets": [
-    {
-      "id": "a1",
-      "kind": "icon",
-      "path": "assets/icons/a1.svg"
-    },
-    {
-      "id": "p1s",
-      "kind": "icon",
-      "path": "assets/icons/p1s.svg"
-    }
-  ],
+  "assets": [],
   "files": [
-    {
-      "path": "assets/icons/a1.svg",
-      "sha256": "90e21ee5b97e425d0c728467a66f17d0691d0a6af0cfaddbf784bd394bc77ccd",
-      "size": 304
-    },
-    {
-      "path": "assets/icons/p1s.svg",
-      "sha256": "5e8d5f28055132335f8300e7c20d041c5e0c001748665e389d74c4330bc0587a",
-      "size": 324
-    },
     {
       "path": "delivery/versions/2/presets/a1-standard.toml",
       "sha256": "2babdac06c04b1b3548474c398dd63b47688e3dd433cc9813bf054912143efc1",

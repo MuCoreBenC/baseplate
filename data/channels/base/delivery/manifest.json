@@ -2,16 +2,6 @@
   "channel": "base",
   "files": [
     {
-      "path": "assets/icons/a1.svg",
-      "sha256": "90e21ee5b97e425d0c728467a66f17d0691d0a6af0cfaddbf784bd394bc77ccd",
-      "size": 304
-    },
-    {
-      "path": "assets/icons/p1s.svg",
-      "sha256": "5e8d5f28055132335f8300e7c20d041c5e0c001748665e389d74c4330bc0587a",
-      "size": 324
-    },
-    {
       "machineId": "a1",
       "path": "delivery/versions/2/presets/a1-standard.toml",
       "sha256": "2babdac06c04b1b3548474c398dd63b47688e3dd433cc9813bf054912143efc1",
@@ -26,7 +16,7 @@
       "versionId": "standard"
     }
   ],
-  "publishedAt": "2026-11-27T07:56:50Z",
+  "publishedAt": "2026-11-27T10:36:06Z",
   "schema": 1,
   "serial": 2
 }

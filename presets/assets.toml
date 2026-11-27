@@ -1,0 +1,449 @@
+# 资产域①层：**一份集中定义**（b05 Task 8）。
+#
+# 这里登记我们管的资产：整机图 / 图标 / 模型 / 切片器预设（BBS）/ 引导图五类
+# （2026-10-16 加的第五类：`guide`，见文件末尾那一段）。
+# **2026-10-16 起这里还登记「分组」**（`[[groups]]`，见文件最末尾）：哪几张图共用同一份
+# 标注源稿 —— 与资产一起入库、编进 catalog，由工作台「资产库」页的分组管理器维护。
+# **文件本体不在这里** —— 它们在资产根 `<repo>/presets/assets/` 下，条目里的 `path`
+# 就是相对那个根的一段。
+#
+# 资产根 2026-10-03 从 `public/assets/` 搬到 `presets/assets/`（作者：「在 assets 吧，
+# 到时候 3mf 也要放」—— 所有产品数据资源住一起；`public/` 那个资产目录之后退役）。
+#
+# **整机图（`type = 'image'`）2026-10-03 回到台账**（2026-10-01 第三刀把它剥离、搬进
+# 客户端源码是错的：不会编程的用户改不了图）。它用 **`delivery = 'bundled'`** 表达
+# 「不进云端交付」—— 台账登记、工作台可管，构建期从数据目录带进客户端包，客户端
+# 不下载不更新（判据：`runtime::catalog` 的 `dest_of_asset` 按交付档位拦）。
+#
+# 为什么一份文件而不是一资产一文件：旧仓 `source/assets/*.toml` 是 18 份、一资产一文件，
+# 加一张图就要新建一个文件，而"这批资产都属于 A1"这句话在目录里看不出来（doc §8）。
+# 门槛：超过 20 个条目再拆（doc §8）。
+#
+# **这里不写什么**：
+# - 不写 `fileName`：路径只有 `path` 一处（旧仓同时存 `fileName` 与 `relativePath`）
+# - 不写 `sha256` / `size`：那是**交付物**的属性，发布时按真实字节算（Task 13.6）
+# - **MKP 预设不写 `path`**：它的文件是生成产物、落点由命名规则算出（doc §12.5）——
+#   2026-10-03 起它**在台账里**（作者：为什么资产库里面不放 mkp 预设），只是靠
+#   `machineId` + `versionId` 定位，不抄一份会过期的路径
+#
+# 一条的形状（`type` 取值：`image` | `icon` | `model` | `slicerProfile`）：
+
+#   [[assets]]
+#   id = 'a1-image'                   # 主键，**大小写不敏感**唯一
+#   type = 'image'
+#   machineId = 'A1'                  # 归属机型；不属于任何机型时整行省略
+#   name = 'A1 外观图'                # 给人看的名字
+#   path = 'printers/a1.webp'         # 相对资产根，不许越界（拒绝对路径与 `..`）
+#   delivery = 'bundled'              # 可选：随包不下载（默认 download = 进交付集合）
+#
+# 切片器预设多两项（G-3：切片器是**开放的扩展维度**，今天只有 bbs）：
+#
+#   [[assets]]
+#   id = 'a1-bbs-02-010'
+#   type = 'slicerProfile'
+#   machineId = 'A1'
+#   name = 'A1 0.2 喷头 0.10 层高'
+#   path = 'bbs/A1/MKPProcess A1 0.2 0.10.json'
+#   slicer = 'bbs'
+#   profile = 'process'               # 该切片器下的档位（旧仓的 category）
+#
+# ==================== 条目（b05 Task 9 落地） ====================
+#
+# `id` 的写法是**建议约定**，判据只管两条：唯一 + 大小写不敏感。
+#   机型相关的：`{机型 id 小写}-{语义}`（`a1-icon` / `a1_mini-icon`）
+#   不属于某一台的：按源文件语义（`mkp-support-test-models`）
+# `machineId` 是**归属**（这份东西为谁做的），不是唯一的使用者 —— 图标 `p1s-icon`
+# 归 P1S，而 P2S / X1C 的 `icon` 字段也指向它（共享一件素材是允许的）。
+
+# ---------------- 整机图（image · delivery = 'bundled'） ----------------
+#
+# 2026-10-03 回到台账（作者裁定，撤销 2026-10-01 第三刀的剥离）。`bundled` =
+# **随包不下载**：不进交付集合 / 不进 catalog 的 files[]，构建期从
+# `presets/assets/printers/` 复制进客户端资源。台账照登记，工作台照可选可换。
+
+[[assets]]
+id = 'a1-image'
+type = 'image'
+machineId = 'A1'
+name = 'A1 外观图'
+path = 'printers/a1.webp'
+delivery = 'bundled'
+
+[[assets]]
+id = 'a1_mini-image'
+type = 'image'
+machineId = 'A1_MINI'
+name = 'A1 mini 外观图'
+path = 'printers/a1mini.webp'
+delivery = 'bundled'
+
+[[assets]]
+id = 'a1_mini-variant-image'
+type = 'image'
+machineId = 'A1_MINI'
+name = 'A1 mini 外观图（快拆版）'
+path = 'printers/a1mini-variant.webp'
+delivery = 'bundled'
+
+[[assets]]
+id = 'p1s-image'
+type = 'image'
+machineId = 'P1S'
+name = 'P1S 外观图'
+path = 'printers/p1s.webp'
+delivery = 'bundled'
+
+# 2026-10-30：P2S / X1C 一直是「有图位没素材」（`heroArt` 里记着它们落回品牌字标）。
+# 作者把两张官方渲染图给齐了，按既有规矩处理：**白底抠成透明**（首页是深色底，
+# 不透明白底会变成一个白方块），尺寸取到画布能给的（原图 780² 里主体约 500²，
+# 比其它几张 1600² 小 —— 只在超大窗 + 2x 屏上略软，不拦使用。
+[[assets]]
+id = 'p2s-image'
+type = 'image'
+machineId = 'P2S'
+name = 'P2S 外观图'
+path = 'printers/p2s.webp'
+delivery = 'bundled'
+
+[[assets]]
+id = 'x1c-image'
+type = 'image'
+machineId = 'X1C'
+name = 'X1C 外观图'
+path = 'printers/x1c.webp'
+delivery = 'bundled'
+
+# ---------------- 公共素材（不属于任何机型） ----------------
+#
+# 2026-10-03（作者：「品牌 Logo 也应该正式进入资产体系」）：品牌图与机型图、版本图
+# 一样，是**台账里的一条资产**，业务数据只引用它的 id（`presets/brands.toml` 的
+# `logo = 'bambu-lab-logo'`）。
+#
+# **不写 `machineId`** = 公共素材（`Asset` 的字段说明早就预留了这条路）。
+# 它随包（客户端要显示、且不该从云端下载）⇒ `delivery = 'bundled'`。
+#
+# 颜色：原文件靠 `currentColor` 随外层 CSS 变色，而 `<img src>` 是独立文档、拿不到
+# 外层颜色 —— 随包资产只能一色。这一条固化**深色**那版（浅色底用）。将来真出现深色底，
+# 那是**另一条资产**（`bambu-lab-logo-light`），不是"换个 fill"。
+
+[[assets]]
+id = 'bambu-lab-logo'
+type = 'image'
+name = 'Bambu Lab 字标'
+path = 'brands/bambu-lab-logo.svg'
+delivery = 'bundled'
+
+# ---------------- MKP 预设（mkpPreset） ----------------
+#
+# 2026-10-03（作者：「为什么资产库里面不放 mkp 预设」）：**一切配发内容都在资产库里有
+# 登记**，套餐从这儿统一选。这一类的文件是**生成产物**（`presets/dist/mkp/presets/<产物名>`，
+# 命名规则算出），所以**不写 path** —— 归属写 `machineId` + `versionId`。
+#
+# **文件在不在都能登记、都能被套餐选中**（作者：「不只是没文件的时候可以选择，
+# 有文件也要可以选择」）—— 「有没有生成」是生成页那四档状态的事，不拦选用。
+# 它们**不进 catalog 的 files[]**（产物那 9 条已经在了）、**不进客户端菜单**
+# （客户端拿到的清单以 catalog files 为准）。
+
+[[assets]]
+id = 'a1-standard'
+type = 'mkPreset'
+machineId = 'A1'
+versionId = 'STANDARD'
+name = 'A1 标准版预设'
+
+[[assets]]
+id = 'a1-fast'
+type = 'mkPreset'
+machineId = 'A1'
+versionId = 'FAST260326'
+name = 'A1 高速版预设'
+
+[[assets]]
+id = 'a1-fastv3.3'
+type = 'mkPreset'
+machineId = 'A1'
+versionId = 'FAST261111'
+name = 'A1 快拆版 260628 预设'
+
+[[assets]]
+id = 'a1_mini-standard'
+type = 'mkPreset'
+machineId = 'A1_MINI'
+versionId = 'STANDARD'
+name = 'A1 mini 标准版预设'
+
+[[assets]]
+id = 'a1_mini-fast'
+type = 'mkPreset'
+machineId = 'A1_MINI'
+versionId = 'FAST260326'
+name = 'A1 mini 高速版预设'
+
+[[assets]]
+id = 'a1_mini-fastv3.3'
+type = 'mkPreset'
+machineId = 'A1_MINI'
+versionId = 'FAST261111'
+name = 'A1 mini 快拆版 260628 预设'
+
+[[assets]]
+id = 'p1s-lite'
+type = 'mkPreset'
+machineId = 'P1S'
+versionId = 'LITE'
+name = 'P1S lite 版预设'
+
+[[assets]]
+id = 'p2s-standard'
+type = 'mkPreset'
+machineId = 'P2S'
+versionId = 'STANDARD'
+name = 'P2S 标准版预设'
+
+[[assets]]
+id = 'x1c-lite'
+type = 'mkPreset'
+machineId = 'X1C'
+versionId = 'LITE'
+name = 'X1C lite 版预设'
+
+# ---------------- 图标 ----------------
+
+[[assets]]
+id = 'a1-icon'
+type = 'icon'
+machineId = 'A1'
+name = 'A1 图标'
+path = 'icons/a1.svg'
+
+[[assets]]
+id = 'a1_mini-icon'
+type = 'icon'
+machineId = 'A1_MINI'
+name = 'A1 mini 图标'
+path = 'icons/a1_mini.svg'
+
+[[assets]]
+id = 'p1s-icon'
+type = 'icon'
+machineId = 'P1S'
+name = 'P1S 图标（P2S / X1C 共用）'
+path = 'icons/p1s.svg'
+
+# ---------------- 模型 ----------------
+#
+# 名字与预览图**暂缓**（裁决 2026-09-24）：旧仓那 8 张预览图按 D-4 没迁，
+# 所以这里只有三份模型本体，`name` 取的是源文件语义而不是"模型库里的标题"。
+# 文件名沿用旧仓那套（`.3mf`；同一份的 `.zip` 与解压目录**不重复交付**，见 Task 7.4）。
+
+[[assets]]
+id = 'mkp-support-test-models'
+type = 'model'
+name = 'MKP 支撑测试模型（多模型拼盘）'
+path = 'models/support_test_models.3mf'
+
+[[assets]]
+id = 'precise-calibration'
+type = 'model'
+name = '精密校准模型'
+path = 'models/Precise_Calibration.3mf'
+# 预期身份（2026-10-19）：文件里 `3D/3dmodel.model` 的 MKPSE:Calibration 必须与之相同。
+# 真源是模型文件自己；这一格是**验收用的预期**，`npm run check:calibration-assets` 拿它比对。
+calibration = 'Precise'
+
+# 2026-10-19：新版 XY 校准模型（打印区右侧 / 上侧各加 5mm 留白 ⇒ 51 × 51 → 56 × 56，
+# 切片实测 50.5 × 50.5 → 55.5 × 55.5；刻度槽相对左下角的位置没动）。
+# 后处理侧认它靠 `presets/calibration_models.toml` 里 `id = 'xy-square-55'` 那一档的
+# footprintW/H = 55.5 × 55.5 —— 两边要一起改（换字节后 `cargo run --bin gen-catalog` 重算 SHA）。
+[[assets]]
+id = 'precise-calibration-ext'
+type = 'model'
+name = '精密校准模型（加长版）'
+path = 'models/Precise_Calibration_ext.3mf'
+calibration = 'Precise'
+
+[[assets]]
+id = 'zoffset-calibration'
+type = 'model'
+name = 'Z 轴偏移校准模型'
+path = 'models/ZOffset_Calibration.3mf'
+calibration = 'ZOffset'
+
+# 2026-10-20：作者把这一版**整份换成了 v2 模型**（同一份 3mf 覆盖写入）。
+# 外壳包围盒 136.219 × 40.019（旧 136.219 × 34.019），打印区实测 119.5110 × 15.2720
+# （旧 119.579 × 16.063）。后处理侧认它就靠 `presets/calibration_models.toml` 里
+# `id = 'zoffset-ext'` 那一档的 footprintW/H = 119.58 × 15.272 —— 两边要一起改
+# （换字节后 `cargo run --bin gen-catalog` 重算 SHA）。
+[[assets]]
+id = 'zoffset-calibration-ext'
+type = 'model'
+name = 'Z 轴偏移校准模型（加长版）'
+path = 'models/ZOffset_Calibration_ext.3mf'
+calibration = 'ZOffset'
+
+# 2026-11-12：**二合一** —— 作者把 Z 板与 XY 板合进同一个 3MF（两盘各一块）。
+# 身份写 `Combined`：它只说"这一盘是校准件"，具体按哪种跑由后处理**按实测外形**定
+# （`calib_models::decide_calibration`）。所以两块板的 footprint 必须与
+# `presets/calibration_models.toml` 里的档位对得上 —— 改模型要两边一起改。
+[[assets]]
+id = 'calibration-combined'
+type = 'model'
+name = '校准模型（二合一 · Z + XY）'
+path = 'models/Calibration_Combined.3mf'
+calibration = 'Combined'
+
+# ---------------- 切片器预设（BBS） ----------------
+#
+# 路径沿用旧仓那套目录与文件名（`Process/0.2mm/…`）—— **文件名没改**：
+# 它是消费端（BBS 侧）一直在用的名字，改名要单独定规则（Task 12 再谈），
+# 而 **asset id 才是稳定键**。`slicer` 是 G-3 留的开放维度，`profile` 是档位。
+
+[[assets]]
+id = 'a1-bbs-02-010'
+type = 'slicerProfile'
+machineId = 'A1'
+name = 'A1：0.2 喷头 0.10 层高'
+path = 'bbs/Process/0.2mm/SupportEASE A1 0.2 0.10.json'
+slicer = 'bbs'
+profile = 'process'
+
+[[assets]]
+id = 'a1-bbs-04-020'
+type = 'slicerProfile'
+machineId = 'A1'
+name = 'A1：0.4 喷头 0.20 层高'
+path = 'bbs/Process/0.4mm/SupportEASE A1 0.4 0.20.json'
+slicer = 'bbs'
+profile = 'process'
+
+[[assets]]
+id = 'a1_mini-bbs-02-010'
+type = 'slicerProfile'
+machineId = 'A1_MINI'
+name = 'A1 mini：0.2 喷头 0.10 层高'
+path = 'bbs/Process/0.2mm/SupportEASE A1 mini 0.2 0.10.json'
+slicer = 'bbs'
+profile = 'process'
+
+[[assets]]
+id = 'a1_mini-bbs-04-020'
+type = 'slicerProfile'
+machineId = 'A1_MINI'
+name = 'A1 mini：0.4 喷头 0.20 层高'
+path = 'bbs/Process/0.4mm/SupportEASE A1 mini 0.4 0.20.json'
+slicer = 'bbs'
+profile = 'process'
+
+[[assets]]
+id = 'p1s-bbs-02-010'
+type = 'slicerProfile'
+machineId = 'P1S'
+name = 'P1S：0.2 喷头 0.10 层高'
+path = 'bbs/Process/0.2mm/SupportEASE P1S 0.2 0.10.json'
+slicer = 'bbs'
+profile = 'process'
+
+[[assets]]
+id = 'p1s-bbs-04-024'
+type = 'slicerProfile'
+machineId = 'P1S'
+name = 'P1S：0.4 喷头 0.24 层高'
+path = 'bbs/Process/0.4mm/SupportEASE P1S 0.4 0.24.json'
+slicer = 'bbs'
+profile = 'process'
+
+[[assets]]
+id = 'p2s-bbs-04-024'
+type = 'slicerProfile'
+machineId = 'P2S'
+name = 'P2S：0.4 喷头 0.24 层高'
+path = 'bbs/Process/0.4mm/SupportEASE P2S 0.4 0.24.json'
+slicer = 'bbs'
+profile = 'process'
+
+[[assets]]
+id = 'x1c-bbs-02-010'
+type = 'slicerProfile'
+machineId = 'X1C'
+name = 'X1C：0.2 喷头 0.10 层高'
+path = 'bbs/Process/0.2mm/SupportEASE X1 0.2 0.10.json'
+slicer = 'bbs'
+profile = 'process'
+
+[[assets]]
+id = 'x1c-bbs-04-024'
+type = 'slicerProfile'
+machineId = 'X1C'
+name = 'X1C：0.4 喷头 0.24 层高'
+path = 'bbs/Process/0.4mm/SupportEASE X1 0.4 0.24.json'
+slicer = 'bbs'
+profile = 'process'
+
+# ---------------- 引导图（guide · 2026-10-16） ----------------
+#
+# 「图片引导」那套里用的**系统窗口截图**（浅 / 深各一张）—— 见 `src/app/guide/GuideImage.tsx`。
+#
+# 为什么进台账、而不是躺在 `src/app/assets/`（作者 2026-10-16 问的那句）：
+# 界面自带素材（品牌 logo、首页那张 hero 合影）是**跟着前端源码走**的，改一张图要改代码；
+# 而引导图是**产品资产**：会加、会换、会变大，得在工作台的资产库里看得见、选得着、
+# 能对照落点 —— 那就只有一条路：住资产根 + 进台账（客户端按 **id** 取，不认识文件名）。
+#
+# ★ `delivery = 'bundled'`（今天）：图不大，先随包 —— 客户端那条 `/assets/<path>` 现在
+#   就能取到（**dev 与打包后都取得到**，见 `tools/assets/plugin.mjs` 头注）。
+#   作者定的方向是**按需下载**：那时候把这一行删掉（不写 `delivery` = 进交付集合 = 按需），
+#   再给客户端补一条"读下载区图片"的口子（今天没有：下载区的东西只有文本走 IPC）。
+#   ★ 换图不用改 TS：台账 `path` 不变、字节变 ⇒ 同步器按 SHA 覆盖 ✓。
+#
+# ★ 两张**必须同尺寸同裁切** —— 标注（百分比坐标）只写一份，两张共用。
+#
+# ★★★ 台账 `path` 指**成品图**（`.rendered.webp`），不是原图（2026-10-16 方案 A）。
+#   作者：「客户端收到的不是原文件，而是最终的渲染」—— 框烧进像素，客户端 `<img>` 直接
+#   显示，跨平台一致（见 `src-tauri/src/workbench/app/render.rs`）。
+#   **原图（`source/*.png`）不进台账** —— 它是"像 PSD 一样自己留存、可再编辑"的那一份，
+#   标注台显示原图、保存时渲成品图。两份都在仓库里，只有成品图随包发货。
+
+[[assets]]
+id = 'guide-open-with-light'
+type = 'guide'
+name = '「改 .3mf 默认打开方式」引导图（浅色）'
+path = 'guides/open-with-light.rendered.webp'
+delivery = 'bundled'
+
+[[assets]]
+id = 'guide-open-with-dark'
+type = 'guide'
+name = '「改 .3mf 默认打开方式」引导图（深色）'
+path = 'guides/open-with-dark.rendered.webp'
+delivery = 'bundled'
+
+# ==================== 分组（`[[groups]]` · 2026-10-16） ====================
+#
+# **一组图** = 共用同一份标注源稿的那几张（作者：「用同样的框的就是一组」，要"套装的感觉"）。
+#
+# 从前"哪几张是一组"是**从文件名算**的（抹掉 `-light` / `-dark` 后缀）。现在它是一条登记：
+# 跟资产一样入库、跟仓库走、编进 catalog —— 由工作台「资产库」页的分组管理器维护
+# （作者：「不能只用文件名去实现，必须有一个去管理它，像那个 catalog 那种的」）。
+#
+# 三条硬规矩（加载期就拦，见 `presetdata::assets::check_groups`）：
+#   ① 同一组的成员必须**在同一个目录** —— 源稿落点 = `<成员所在目录>/<组 id>.anno.json`；
+#   ② 一张资产**至多属于一个组** —— 否则"它跟谁共用一份标注"有两种答案；
+#   ③ `id` 同时就是那份源稿的**文件名**，所以得是个安全的名字（无 `/`、无 `..`）。
+#
+# 没登记的图不受影响：它仍按旧口径（抹掉浅深后缀）单独成一份源稿 —— 只是那份的落点
+# 会跟着文件名走。真在意稳定，就给它建个组。
+#
+# `role` 是"这张在这个组里演什么"（客户端按主题挑 `light` / `dark`）。**可以空**。
+# ★ 客户端**不认文件名**：它读 catalog 里的这张组表，按 `role` 挑图。
+
+[[groups]]
+id = 'open-with'
+name = '「改 .3mf 默认打开方式」引导图'
+
+[[groups.members]]
+asset = 'guide-open-with-light'
+role = 'light'
+
+[[groups.members]]
+asset = 'guide-open-with-dark'
+role = 'dark'
+

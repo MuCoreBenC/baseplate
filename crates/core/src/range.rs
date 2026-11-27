@@ -184,12 +184,12 @@ fn parse_interval(part: &str, whole: &str) -> Result<Interval> {
     if !seen_any {
         return Err(Error::invalid(format!("`{whole}` 里有一段没有边界")));
     }
-    if let (Some(l), Some(h)) = (lo, hi) {
-        if l >= h {
-            return Err(Error::invalid(format!(
-                "`{whole}` 的下界 `{l}` 不小于上界 `{h}` —— 这段永远是空的"
-            )));
-        }
+    if let (Some(l), Some(h)) = (lo, hi)
+        && l >= h
+    {
+        return Err(Error::invalid(format!(
+            "`{whole}` 的下界 `{l}` 不小于上界 `{h}` —— 这段永远是空的"
+        )));
     }
     Ok(Interval { lo, hi })
 }

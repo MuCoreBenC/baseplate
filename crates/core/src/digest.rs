@@ -47,6 +47,23 @@ pub fn sha256_file(path: &Path) -> Result<String> {
     Ok(sha256_hex(&bytes))
 }
 
+/// 一组内存里的文件算同一个摘要（算法与 [`content_digest`] 逐字节一致）。
+pub fn digest_of_files(files: &[(String, Vec<u8>)]) -> String {
+    let mut sorted: Vec<(&str, String)> = files
+        .iter()
+        .map(|(rel, bytes)| (rel.as_str(), sha256_hex(bytes)))
+        .collect();
+    sorted.sort_by(|a, b| a.0.cmp(b.0));
+    let mut outer = Sha256::new();
+    for (rel, sha) in sorted {
+        outer.update(rel.as_bytes());
+        outer.update([0u8]);
+        outer.update(sha.as_bytes());
+        outer.update(b"\n");
+    }
+    hex(&outer.finalize())
+}
+
 /// 目录内容摘要（见模块头）。目录不存在 ⇒ `NotFound`。
 pub fn content_digest(dir: &Path) -> Result<String> {
     if !dir.is_dir() {

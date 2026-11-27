@@ -84,7 +84,7 @@ pub fn read_since(root: &Path, since: u64) -> Result<Vec<Event>> {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => {
-            return Err(Error::io(format!("读不出 {}", path.display())).with_detail(e.to_string()))
+            return Err(Error::io(format!("读不出 {}", path.display())).with_detail(e.to_string()));
         }
     };
     let mut out = Vec::new();

@@ -24,7 +24,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::catalog::{
-    Catalog, CatalogAsset, CatalogFile, Machine, MachineVersion, CATALOG_SCHEMA, MANIFEST_FILE,
+    CATALOG_SCHEMA, Catalog, CatalogAsset, CatalogFile, MANIFEST_FILE, Machine, MachineVersion,
     SOURCE_FILE,
 };
 use crate::digest::{content_digest, sha256_hex};
@@ -158,18 +158,54 @@ impl Tx {
     fn finish(self) {}
 }
 
-/// 发布（内容变了涨号；内容没变只改范围）。
+/// 暂存区（生成态）：源渲染出来的产物住这里，固定之前可以反复重生成。
+pub const STAGING_DIR: &str = ".staging/generated";
+
+pub fn staging_dir(root: &Path, channel: &str) -> PathBuf {
+    delivery_dir(root, channel).join(STAGING_DIR)
+}
+
+/// **固定**：把暂存区里已经生成好的产物定成某一版。
+///
+/// 与 [`publish`] 的区别只有一个：产物从暂存区读，不再从 `presets/library/` 现装配。
+/// 版本判据、回滚、账本、事件全部走同一条路（[`commit`]）。
+pub fn finalize_staging(spec: &PublishSpec) -> Result<PublishOutcome> {
+    let channel = normalize_channel(&spec.channel)?;
+    let dir = staging_dir(&spec.root, &channel);
+    if !dir.is_dir() {
+        return Err(Error::not_found("暂存区还没建 —— 先生成一次再固定"));
+    }
+    let staged = walk_files(&dir)?;
+    if staged.is_empty() {
+        return Err(Error::not_found("暂存区里没有产物 —— 先生成一次再固定"));
+    }
+    commit(spec, &channel, staged)
+}
+
+/// 发布 = 从 `presets/library/` 现装配 + 固定（命令行与端到端演练走这一条）。
 pub fn publish(spec: &PublishSpec) -> Result<PublishOutcome> {
     let channel = normalize_channel(&spec.channel)?;
+    let staging = stage_presets(&spec.root)?;
+    let staged = walk_files(&staging)?;
+    let _ = std::fs::remove_dir_all(&staging);
+    commit(spec, &channel, staged)
+}
+
+/// 两个入口共用的事务本体：算摘要 → 决定涨不涨号 → 写盘（失败整体还原）。
+fn commit(
+    spec: &PublishSpec,
+    channel: &str,
+    staged: Vec<(String, Vec<u8>)>,
+) -> Result<PublishOutcome> {
+    let channel = channel.to_owned();
     let root = &spec.root;
     let delivery = delivery_dir(root, &channel);
 
     let mut ledger = ledger::load(&delivery)?.unwrap_or_else(|| Ledger::new(&channel));
     let mut index = snapshot::load_index(&delivery)?.unwrap_or_else(|| VersionIndex::new(&channel));
 
-    /* ① 源 → 暂存目录（只算，不碰交付树） */
-    let staging = stage_presets(root)?;
-    let content_digest = content_digest(&staging)?;
+    /* ① 内容摘要：只认产物本身，不认它在哪个号下 */
+    let content_digest = crate::digest::digest_of_files(&staged);
 
     /* ② 与账本比对：内容同就沿用号 */
     let latest = ledger.latest().cloned();
@@ -195,7 +231,6 @@ pub fn publish(spec: &PublishSpec) -> Result<PublishOutcome> {
         && same_range
         && previous.as_ref().map(|p| p.recommended) == Some(spec.recommended)
     {
-        let _ = std::fs::remove_dir_all(&staging);
         let prev = previous.expect("同内容必然有上一版");
         events::append(
             root,
@@ -263,19 +298,15 @@ pub fn publish(spec: &PublishSpec) -> Result<PublishOutcome> {
     }
 
     /* B 类：这一版的预设文件 */
-    let mut staged: Vec<(String, Vec<u8>)> = Vec::new();
-    for (rel, bytes) in walk_files(&staging)? {
-        /* 暂存目录里已经是 `presets/…`，直接用，别再拼一层 */
-        let logical = rel.clone();
+    for (logical, bytes) in &staged {
         let remote = format!("delivery/{snapshot_rel}/{logical}");
         catalog.files.push(CatalogFile {
             path: remote,
-            sha256: sha256_hex(&bytes),
+            sha256: sha256_hex(bytes),
             size: bytes.len() as u64,
-            machine_id: machine_of(&rel),
-            version_id: version_of(&rel),
+            machine_id: machine_of(logical),
+            version_id: version_of(logical),
         });
-        staged.push((logical, bytes));
     }
     catalog.files.sort_by(|a, b| a.path.cmp(&b.path));
 
@@ -305,7 +336,6 @@ pub fn publish(spec: &PublishSpec) -> Result<PublishOutcome> {
         spec,
         &range_text,
     );
-    let _ = std::fs::remove_dir_all(&staging);
     match outcome {
         Ok(out) => {
             tx.finish();
@@ -792,4 +822,61 @@ fn sample_machines() -> Vec<Machine> {
             }],
         },
     ]
+}
+
+#[cfg(test)]
+mod finalize_tests {
+    use super::*;
+
+    fn spec(root: &Path) -> PublishSpec {
+        PublishSpec {
+            root: root.to_path_buf(),
+            channel: "base".to_owned(),
+            range: Some(">=0.1.0 <0.2.0".to_owned()),
+            recommended: false,
+            structure_signature: "t-1".to_owned(),
+            min_client: "0.1.0".to_owned(),
+            now: "2026-11-27T10:00:00Z".to_owned(),
+            actor: "test".to_owned(),
+        }
+    }
+
+    #[test]
+    fn finalize_turns_the_staging_dir_into_a_version() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let staging = staging_dir(root, "base").join("presets");
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(
+            staging.join("a1-standard.toml"),
+            "[print]\nlayer_height = 0.2\n",
+        )
+        .unwrap();
+        std::fs::write(
+            staging.join("p1s-standard.toml"),
+            "[print]\nlayer_height = 0.25\n",
+        )
+        .unwrap();
+
+        let out = finalize_staging(&spec(root)).expect("固定");
+        assert_eq!(out.serial, 1);
+        assert!(out.changed);
+        let snapshot = delivery_dir(root, "base").join("versions/1/presets");
+        assert!(
+            snapshot.join("a1-standard.toml").is_file(),
+            "产物必须进快照"
+        );
+
+        /* 再固定一次：内容没变 ⇒ 同一号、不写 */
+        let again = finalize_staging(&spec(root)).expect("再固定");
+        assert_eq!(again.serial, 1);
+        assert!(!again.changed, "同内容不该再写一遍");
+    }
+
+    #[test]
+    fn an_empty_staging_dir_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = finalize_staging(&spec(dir.path())).unwrap_err();
+        assert_eq!(err.code, crate::error::Code::NotFound);
+    }
 }

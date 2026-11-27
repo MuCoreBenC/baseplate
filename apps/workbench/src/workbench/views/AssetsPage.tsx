@@ -1,0 +1,1324 @@
+/**
+ * 「资产库」页 —— C14 版式移植（feat/b05-14b-c14-port，stock 视角落地）。
+ *
+ * 这一页的核心不是列表，是**引用可见**：一条资产被哪些套餐装着、被哪些机型
+ * 当图 / 图标用，改身份 / 删除之前必须看得见。反查是命令（`wb.assetUsage`），
+ * 不是前端现算的。
+ *
+ * # 这一页的正源是资产域定义（`presets/assets.toml`）
+ *
+ * 不是 `wb_stock` 那份上游交付镜像 —— 套餐 `assetRefs` 与这里同一 id 空间，
+ * 预览、归属、三轴筛选也都在资产域。C14 的资产页把它与盘点混在一份数据里，
+ * 产品侧两份各有各的命令。
+ *
+ * # 与原型的差别 —— 每一条都是真后端决定的
+ *
+ *  - **切片器三根轴在后端**（C14 第二十八轮：BBS/Orca · 喷嘴 · 层高）：
+ *   `slicer` 是登记字段；喷嘴 / 层高由后端从路径与文件名派生（资产定义刻意
+ *   不存它们 —— 不存第二份真相），筛选判据也在后端。
+ *  - **删除走真反查**：没人引用才删得掉；有引用时那个框是**拦截页**，
+ *    chips 指着谁在用、给出去哪解除的路（C05 的闭环）。
+ *  - **「被这些版本当 MKP」不渲染**：产品模型里版本不直接引用资产
+ *   （版本 → 套餐 → 资产是间接的，Task 9.4 的裁决），照实说，不画恒空的一行。
+ *  - **导入没有接**：真后端这一步是把文件放进资源目录再登记，命令没有 ——
+ *    按钮不渲染（待裁决项记在 C14-PORT-PLAN §4）。
+ *  - **大小 / 修改时间不显示**：资产定义刻意不存它们（那是交付物的属性，
+ *    发布时按真实字节算，Task 13.6）—— 原型里那格本来就标着「演示值」。
+ *  - **改名改的是显示名**（2026-11-19）：切片器 = 文件名（草稿里换、保存才进仓库），
+ *    其余 = 台账 `name`；MKP 预设的名字是版本名，这一页不给改（详情卡指路）。
+ *    引用一律按 id 走 ⇒ 一处改完，套餐 / 机型 / 分组看到的都跟上。
+ */
+import { useCallback, useEffect, useRef, useState } from 'react'
+
+import { isAppError, wb } from '../api'
+import { useScope } from '../scopeState'
+import type { AssetInspectView, AssetList, AssetRenameInput, AssetView, Words } from '../api'
+import { assetsBus } from '../assetsBus'
+import AssetRenameModal from './AssetRenameModal'
+import { KIND_LABEL } from './assetKindLabel'
+import GroupManagerModal from './GroupManagerModal'
+import ImageZoom from '../components/ImageZoom'
+import { ContextMenu } from '../components/menu'
+import type { ContextMenuEntry } from '../components/menu/types'
+import { useContextMenu } from '../components/menu/useContextMenu'
+import ModalC14 from '../c14/ModalC14'
+import { locateAnchor } from '../c14/locate'
+import { useSplitRail } from '../c14/SplitRail'
+import { toasts } from '../c14/toast'
+import type { GotoFocus } from '../c14/types'
+import s from '../c14.module.css'
+
+interface Props {
+  words: Words
+  /** 外壳的「后端状态变过了」计数：撤销 / 重做 / 保存之后 +1，页面据此重取 */
+  tick: number
+  /** 跨页跳转带来的预选（套餐页文件行的「在资产库里看…」） */
+  initialSel?: string | null
+  /** 身份筛选的预选（检查报告的「孤儿文件」跳过来就替人筛好「可选」，C14 第二十七轮） */
+  initialAssign?: string | null
+  onGoto: (view: string, focus?: GotoFocus) => void
+  /** 写完一笔结构编辑就重取外壳的整本与事务状态（同套餐页那条） */
+  onBookRefresh: () => void
+  /**
+   * 草稿写入口（改交付身份走它 —— 可见性是唯一进参数草稿的动作，带撤销）。
+   *
+   * `opts.quiet` = **值写入那一路**（见 `editQueue` 头注）：外壳不拨 `tick`。
+   * 这一页写完自己就 `load(kind, …)`，再吃一次 `tick` 只是把同一份清单读两遍
+   * —— 白多一遍扫盘。结构写（建 / 删 / 改版本）仍然走非 quiet 那条。
+   */
+  onApply: (
+    label: string,
+    patches: import('../api').Patch[],
+    opts?: { quiet?: boolean },
+  ) => Promise<void>
+}
+
+/** 字节数给人看的写法（检查面板「大小」那一格）：B / KB / MB 一位小数 */
+function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`
+}
+
+/**
+ * 文件时间戳给人看的写法（`2026-10-19 19:48:41`，本机时区）。
+ *
+ * 后端给的是 RFC3339 / UTC（交换格式，不带时区猜测）；显示这一步交给 `Date` ——
+ * 界面一定知道用户在哪个时区，后端不必去猜（猜不出来时那次回落会静默差几小时）。
+ */
+function formatStamp(iso: string | null): string | null {
+  if (iso === null) return null
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+}
+
+/**
+ * 「哈希核对」那一行的一句话（2026-10-19）。
+ *
+ * 报的是**交付目录** `catalog.json` 里登记的那份哈希与盘上字节的关系 ——
+ * 不一致不是错误，是"文件改过了、目录还没重算"这个事实：修法是重新生成 / 发布，
+ * 所以文案要把它说出来，别只给一个红点。
+ */
+function hashCheckNote(v: AssetInspectView): string {
+  switch (v.hashCheck) {
+    case 'match':
+      return '与目录登记一致。'
+    case 'mismatch':
+      return '与目录登记不一致，重新生成后更新。'
+    case 'notRegistered':
+      return '还没登记，生成后才有。'
+    case 'notInDelivery':
+      return '随包或图片类，不登记哈希。'
+    case 'missing':
+      return '文件不在，无法比对。'
+  }
+}
+
+/** 筛选轴的类型化包装 —— 全部走命令参数，本地不复算。
+ *  `image`（整机图）**回到台账**：作者 2026-10-03 改判 —— 第三刀把它挪进客户端
+ *  源码是错的（不会编程的用户改不了图）。它仍然**不进交付预设**，但必须
+ *  在工作台看得见、选得着 */
+type Kind = 'all' | 'image' | 'icon' | 'model' | 'slicerProfile' | 'mkPreset' | 'guide'
+/** 交付身份四态（作者 2026-10-03 定的模型）：进套餐 / 可选 / 随包 / 仅归档 */
+type Assign = 'all' | 'inBundle' | 'optional' | 'bundled' | 'archiveOnly'
+
+/**
+ * 分组轴里那个"只看没进组的"取值。
+ *
+ * ★ 用一个**不可能撞上真组 id** 的哨兵（组 id 得能当文件名 ⇒ 不可能含 `:`），
+ * 而不是空串 —— 空串在别处是"不过滤"，一码两义最容易日后踩雷。
+ */
+const UNGROUPED = ':ungrouped:'
+
+/** 四种校准身份（界面标签；值就是 3MF 里那个标准 id，与 `parse_mode_id` 同一套字） */
+const CALIB_MODES: { id: string; label: string }[] = [
+  { id: 'ZOffset', label: 'Z 偏移校准' },
+  { id: 'Precise', label: 'XY 精度校准' },
+  { id: 'Rough', label: 'XY 粗校准' },
+  { id: 'Repetition', label: '重复性校准' },
+]
+
+const calibLegal = (v: string) => CALIB_MODES.some((m) => m.id === v)
+
+export default function AssetsPage({
+  words,
+  tick,
+  initialSel,
+  initialAssign,
+  onGoto,
+  onApply,
+  onBookRefresh,
+}: Props) {
+  const [list, setList] = useState<AssetList | null>(null)
+  const [usage, setUsage] = useState<Awaited<ReturnType<typeof wb.assetUsage>> | null>(null)
+  /** 检查面板（第四刀）：盘上那个文件的样子 —— 选中一条才问（重字段要读真实字节） */
+  const [inspect, setInspect] = useState<AssetInspectView | null>(null)
+  const [sel, setSel] = useState<string | null>(initialSel ?? null)
+  /* 撤销作用域：资产那一页认 assets.toml（2026-11-14） */
+  useScope(['assets'])
+  /**
+   * 「校准身份」那一栏的选择框展开与否（2026-10-19）。
+   *
+   * 与「交付身份」那种按钮不同：身份有四个值，摆四个按钮太挤；所以缺标记时
+   * 先给一个「补标记」按钮，点了再展开四个身份让人选。
+   */
+  const [calibPick, setCalibPick] = useState(false)
+  const [kind, setKind] = useState<Kind>('all')
+  const [assign, setAssign] = useState<Assign>((initialAssign as Assign) ?? 'all')
+  /** 切片器的三根轴（C14 第二十八轮）：只在 kind = 切片器时生效，换走后留着不丢（粘性） */
+  const [slicer, setSlicer] = useState<'' | 'bbs' | 'orca'>('')
+  const [nozzle, setNozzle] = useState('')
+  const [layer, setLayer] = useState('')
+  const [q, setQ] = useState('')
+  /**
+   * **分组轴**（2026-10-16）。三态挤在一个字符串里：`''` = 不过滤；
+   * [`UNGROUPED`] = 只看没进组的（"一起拉进新建的组"那一步要用）；其它 = 组 id。
+   */
+  const [group, setGroup] = useState('')
+  /** 分组管理器开着没 */
+  const [mgrOpen, setMgrOpen] = useState(false)
+  /**
+   * 管理器挑成员要的那份清单 —— **不带任何筛选**（`list.assets` 是筛过的：按"机型图"筛过
+   * 之后还拿它挑成员，就会"看不见别的种类"，那是个坑）。
+   * 只在打开管理器那一刻取一次（静态数据，不必每渲染都问）。
+   */
+  const [mgrAssets, setMgrAssets] = useState<AssetView[]>([])
+  const [confirm, setConfirm] = useState<'archive' | 'delete' | null>(null)
+  /**
+   * 改名框开没开（2026-11-19）。`ids` = 打开时勾上的那几条（单条那一档就是一条）；
+   * 空数组 = 批量那一档，进去自己勾。落下去是一笔结构编辑（一条撤销，保存才落盘）。
+   */
+  const [rename, setRename] = useState<{ ids: string[]; single: boolean } | null>(null)
+  const [pageErr, setPageErr] = useState<string | null>(null)
+  /** 点开看大的那条（2026-10-16）：`null` = 没开。只看图，不动数据 */
+  const [zoom, setZoom] = useState<AssetView | null>(null)
+  const aMenu = useContextMenu<string>()
+  /** 左栏宽度可拖（作者 2026-10-03，同参数台） */
+  const bodyRef = useRef<HTMLDivElement | null>(null)
+  const rail = useSplitRail('assets', bodyRef)
+
+  const load = useCallback(
+    (k: Kind, a: Assign, sl: string, nz: string, ly: string, query: string, g: string) => {
+      void (async () => {
+        try {
+          const l = await wb.assets(
+            k === 'all' ? null : k,
+            k === 'slicerProfile' && sl ? sl : null,
+            k === 'slicerProfile' && nz ? nz : null,
+            k === 'slicerProfile' && ly ? ly : null,
+            a === 'all' ? null : a,
+            query || null,
+            g === '' || g === UNGROUPED ? null : g,
+            g === UNGROUPED ? true : null,
+          )
+          setList(l)
+        } catch (e) {
+          setPageErr(isAppError(e) ? e.message : String(e))
+        }
+      })()
+    },
+    [],
+  )
+  useEffect(() => {
+    load(kind, assign, slicer, nozzle, layer, q, group)
+  }, [load, kind, assign, slicer, nozzle, layer, q, group, tick])
+
+  /** 选中一条就问一次反查 —— 谁在用它必须看得见（详情卡与删除拦截页都读它） */
+  useEffect(() => {
+    if (!sel) {
+      setUsage(null)
+      return
+    }
+    let alive = true
+    wb.assetUsage(sel)
+      .then((u) => {
+        if (alive) setUsage(u)
+      })
+      .catch(() => undefined)
+    return () => {
+      alive = false
+    }
+  }, [sel, list])
+
+  /**
+   * 检查面板读数（第四刀）。**只依赖选中** —— 搜索框逐键重取清单时不再重读字节
+   * （重的是 SHA-256 / 3.2 MB 的模型）；换选中才重新问。
+   *
+   * 2026-10-19 起加两条「重读」的时机（作者改了 3MF 之后问"哈希变没变"）：
+   * 窗口重新获得焦点时自动重读当前这一条（从编辑器保存完切回来就看得见新哈希），
+   * 以及标题旁那颗「重读」按钮。**只重读选中的这一条**，不重扫清单。
+   */
+  useEffect(() => {
+    if (!sel) {
+      setInspect(null)
+      return
+    }
+    let alive = true
+    const read = (clear: boolean) => {
+      if (clear) setInspect(null)
+      wb.assetInspect(sel)
+        .then((v) => {
+          if (alive) setInspect(v)
+        })
+        .catch(() => undefined)
+    }
+    read(true)
+    const onFocus = () => read(false)
+    window.addEventListener('focus', onFocus)
+    return () => {
+      alive = false
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [sel])
+
+  /** 手动重读当前选中（改了盘上文件之后点它）—— 失败保留上一次读数，不清成空白 */
+  const rereadInspect = async () => {
+    if (!sel) return
+    try {
+      setInspect(await wb.assetInspect(sel))
+    } catch {
+      /* 读失败（文件被占用等）保留旧读数：界面不闪成"正在读" */
+    }
+  }
+
+  const cur: AssetView | undefined = list?.assets.find((a) => a.id === sel)
+  /** 读数对着当前选中吗（换选中 / 读失败时那一块说「正在读……」，不摆旧数据） */
+  const insp = inspect !== null && cur !== undefined && inspect.id === cur.id ? inspect : null
+
+  /* 预选的条目可能刚被删了，或者没带预选 —— 回落到第一个（C14 同一条）。
+     只在没选中时自动挑，别跟人手点的 selection 打架 */
+  useEffect(() => {
+    if (!list || sel) return
+    setSel(list.assets[0]?.id ?? null)
+  }, [list, sel])
+
+  /*
+   * 「去处理」跳过来时：等清单读过、那一行确实在，滚过去 + 闪一下（见 `c14/locate.ts`）。
+   * 孤儿文件那一路带的是「替人筛好可选」而不是选中某条（`initialSel` 为空），不定位。
+   */
+  const locatedRef = useRef(false)
+  useEffect(() => {
+    if (locatedRef.current) return
+    if (!initialSel || !list || !list.assets.some((a) => a.id === initialSel)) return
+    locatedRef.current = true
+    locateAnchor(`t-asset-${initialSel}`, { row: true })
+  }, [initialSel, list])
+  /** 反查结果对着当前选中吗 —— 右键「删除…」会先换选中再开框，旧结果不能拿来说话 */
+  const usageReady = usage !== null && cur !== undefined && usage.id === cur.id
+  const inUse =
+    usageReady && (usage?.machines.length ?? 0) + (usage?.bundles.length ?? 0) > 0
+
+  /** 写可见性（草稿入口 + 刷新）。入口闸在 setVis：有人引用的「仅归档」先过确认框 */
+  const applyVis = async (id: string, v: 'menu' | 'archiveOnly') => {
+    await onApply(
+      `把 ${id} 设为${v === 'menu' ? '可选' : '仅归档'}`,
+      [{ kind: 'setVisibility', fileId: id, visibility: v }],
+      { quiet: true },
+    )
+    toasts.push(`已设为${v === 'menu' ? '可选' : '仅归档'}，保存后写入。`)
+    /* 可见性连着四态与页脚计数 —— 重新读一遍（草稿态在会话里，重取就看得见） */
+    load(kind, assign, slicer, nozzle, layer, q, group)
+  }
+
+  /**
+   * **补标 / 改写 / 移除校准身份**（2026-10-19）。
+   *
+   * 写的是盘上那份真 3MF（后端走 `calibration_asset`，与 `check:calibration-assets`
+   * 同一个实现）。写完**重新读盘**：清单与检查面板都重取 —— 显示的就是文件里的
+   * 实测结果，不做乐观更新（作者：「修改后立即重新读取并验证实际文件内容」）。
+   */
+  const setCalib = async (id: string, value: string | null) => {
+    try {
+      setList(await wb.setCalibrationIdentity(id, value))
+      assetsBus.bump()
+      /* 详情卡那份读数也要重取：它显示的是字节、sha 与身份 */
+      if (sel != null) {
+        try {
+          setInspect(await wb.assetInspect(sel))
+        } catch {
+          /* 详情卡重取失败不影响已经成功的那次写：清单会如实说结果 */
+        }
+      }
+      setCalibPick(false)
+      toasts.push(
+        value == null
+          ? `已移除 ${id} 的校准身份标记`
+          : `已把 ${id} 的校准身份写成 ${value}`,
+      )
+    } catch (e) {
+      toasts.push(isAppError(e) ? e.message : String(e))
+    }
+  }
+
+  /** 改交付档位（download ↔ bundled）。走草稿（保存后写入）（清单编辑，不走参数草稿） */
+  const applyDelivery = async (id: string, v: 'download' | 'bundled') => {
+    try {
+      setList(await wb.setAssetDelivery(id, v))
+      /* 清单动过了 ⇒ 敲一下信号：标注台那些常驻页要重取（见 `assetsBus.ts`） */
+      assetsBus.bump()
+      /* 这一笔是结构草稿：外壳那份「未保存 N」得当场跟上，不能等 800ms 轮询 */
+      onBookRefresh()
+      toasts.push(
+        v === 'bundled'
+          ? `已把 ${id} 设为随包，客户端不再下载。`
+          : `已把 ${id} 改回按需下载。`,
+      )
+    } catch (e) {
+      toasts.push(isAppError(e) ? e.message : String(e))
+    }
+  }
+
+  /** 改交付身份。唯一走参数草稿的动作：进外壳那条撤销栈，「仅归档」有拦截确认 */
+  const setVis = (id: string, v: 'menu' | 'archiveOnly') => {
+    if (v === 'archiveOnly' && inUse) {
+      setConfirm('archive')
+      return
+    }
+    void applyVis(id, v)
+  }
+
+  /** 删除。反查在数据层；有引用的话后端整次拒绝 —— 界面先自己拦一道，把话说完 */
+  const doDelete = async (id: string) => {
+    try {
+      const next = await wb.removeAsset(id)
+      setList(next)
+      assetsBus.bump()
+      toasts.push(`已删除 ${id}，文件还在资产目录。`)
+      setConfirm(null)
+      setSel(null)
+    } catch (e) {
+      toasts.push(isAppError(e) ? e.message : String(e))
+      setConfirm(null)
+    }
+  }
+
+  /**
+   * 改名（2026-11-19）：**一笔结构编辑** —— 一条撤销、保存才落盘、放弃等于没改。
+   *
+   * 路径与名字的换算全在后端（`renamed_path` / `plan_renames`），这里只交
+   * "哪一条 → 新显示名"。回来的是**全量**清单（与其他结构命令同一条），
+   * 所以要把这一页的筛选再套回去。
+   */
+  const doRename = async (items: AssetRenameInput[]) => {
+    try {
+      await wb.renameAssets(items)
+      /* 清单动过了 ⇒ 敲一下信号：套餐页 / 标注台那些常驻页要重取 */
+      assetsBus.bump()
+      /* 这一笔进了结构事务：外壳那份「未保存 N」得当场跟上 */
+      onBookRefresh()
+      load(kind, assign, slicer, nozzle, layer, q, group)
+      toasts.push(`已改名 ${items.length} 条，保存后写入。`)
+    } catch (e) {
+      toasts.push(isAppError(e) ? e.message : String(e))
+      throw e
+    }
+  }
+
+  /*
+   * 资产行右键（C06）。不引入新动作：删除、改可见性详情卡上都已经有按钮，
+   * 右键只是熟手的第二条路，文案也照抄按钮上的字。
+   */
+  const assetEntries: ContextMenuEntry[] = aMenu.target
+    ? (() => {
+        const id = aMenu.target
+        const row = list?.assets.find((a) => a.id === id)
+        return [
+          {
+            id: 'vis',
+            label: row?.identity === 'archiveOnly' ? '改回可选' : '改成仅归档…',
+            onSelect: () => {
+              setSel(id)
+              void setVis(id, row?.identity === 'archiveOnly' ? 'menu' : 'archiveOnly')
+            },
+          },
+          { separator: true },
+          {
+            id: 'delete',
+            label: '删除…',
+            danger: true,
+            /* 不灰掉、也不静默 —— 点下去弹的是拦截页或确认框，它会说清楚谁在用 */
+            onSelect: () => {
+              setSel(id)
+              setConfirm('delete')
+            },
+          },
+        ]
+      })()
+    : []
+
+  if (!list) {
+    if (pageErr) return <p className="wb-todo">{pageErr}</p>
+    return <p className="wb-todo">正在读资产…</p>
+  }
+
+  const listeds = list.assets
+
+  return (
+    <div className={s.split} ref={bodyRef} style={rail.style}>
+      <div>
+        <div className={s.topRow}>
+          <input
+            className={s.inp}
+            placeholder="搜名称或 id"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+          />
+          {/* 批量改名：改的是**这一屏筛出来的那批**的名字（先筛好再进，比在一长串里勾快） */}
+          <button
+            type="button"
+            className={`${s.btn} ${s.btnSm}`}
+            onClick={() => setRename({ ids: [], single: false })}
+            disabled={listeds.length === 0}
+            data-tip="勾一批，按查找替换改显示名。"
+          >
+            批量改名…
+          </button>
+        </div>
+        {/*
+         * 筛选行**显式分两排**（C14 第二十八轮，作者：「右边的全部身份要放到下面」）——
+         * 上排 = 我在看哪类文件；下排 = 交付身份。选中「切片器」再亮出三根轴。
+         */}
+        <div className={s.bar}>
+          {(
+            [
+              ['all', '全部'],
+              ['image', '机型图'],
+              ['icon', '图标'],
+              ['guide', '引导图'],
+              ['model', '模型'],
+              ['slicerProfile', '切片器'],
+              ['mkPreset', 'MKP 预设'],
+            ] as const
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              className={`${s.btn} ${s.btnSm} ${kind === k ? s.btnOn : ''}`}
+              onClick={() => setKind(k)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className={s.bar}>
+          {(
+            [
+              ['all', '全部身份'],
+              ['inBundle', words.identity.inBundle.label],
+              ['optional', words.identity.optional.label],
+              ['bundled', words.identity.bundled.label],
+              ['archiveOnly', words.identity.archiveOnly.label],
+            ] as const
+          ).map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              className={`${s.btn} ${s.btnSm} ${assign === k ? s.btnOn : ''}`}
+              onClick={() => setAssign(k)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {/*
+          * **分组轴**（2026-10-16 作者：「我如果能自己分一下组，就更方便了」）——
+          * 组是真值（台账 `[[groups]]`），不是按文件名算的。右边那颗进管理器。
+          */}
+        <div className={s.bar}>
+          <span className={s.axisGroup}>
+            <span className={s.barLabel}>分组</span>
+            <button
+              type="button"
+              className={`${s.btn} ${s.btnSm} ${group === '' ? s.btnOn : ''}`}
+              onClick={() => setGroup('')}
+            >
+              全部
+            </button>
+            <button
+              type="button"
+              className={`${s.btn} ${s.btnSm} ${group === UNGROUPED ? s.btnOn : ''}`}
+              onClick={() => setGroup(UNGROUPED)}
+              title="未分组的文件。"
+            >
+              未分组
+            </button>
+            {(list?.groups ?? []).map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                className={`${s.btn} ${s.btnSm} ${group === g.id ? s.btnOn : ''}`}
+                onClick={() => setGroup(g.id)}
+                data-tip={`${g.id} · ${g.members.length} 张共用一份标注`}
+              >
+                {g.name}
+              </button>
+            ))}
+          </span>
+          <span className={s.axisGroup}>
+            <button
+              type="button"
+              className={`${s.btn} ${s.btnSm}`}
+              onClick={() => {
+                setMgrOpen(true)
+                /* 挑成员要的是**全量**清单（不受这一页的筛选影响） */
+                void wb
+                  .assets(null, null, null, null, null, null, null, null)
+                  .then((l) => setMgrAssets(l.assets))
+                  .catch(() => undefined)
+              }}
+              title="建组、改名、拉图进出、删组。"
+            >
+              管理分组…
+            </button>
+          </span>
+        </div>
+        {kind === 'slicerProfile' && (
+          <div className={s.bar}>
+            {/*
+             * 每根轴是一个**不可拆的组**（inline-flex）：左栏窄，折行只许发生在
+             * 组与组之间，「喷嘴」仨字不能和自己的选项被拆到两行。
+             */}
+            <span className={s.axisGroup}>
+              <span className={s.barLabel}>切片器</span>
+              {(
+                [
+                  ['', '全部'],
+                  ['bbs', 'BBS'],
+                  ['orca', 'Orca'],
+                ] as const
+              ).map(([v, label]) => (
+                <button
+                  key={v || 'all'}
+                  type="button"
+                  className={`${s.btn} ${s.btnSm} ${slicer === v ? s.btnOn : ''}`}
+                  onClick={() => setSlicer(v)}
+                >
+                  {label}
+                </button>
+              ))}
+            </span>
+            <span className={s.axisGroup}>
+              <span className={s.barLabel}>喷嘴</span>
+              <button
+                type="button"
+                className={`${s.btn} ${s.btnSm} ${nozzle === '' ? s.btnOn : ''}`}
+                onClick={() => setNozzle('')}
+              >
+                全部
+              </button>
+              {list.nozzles.map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  className={`${s.btn} ${s.btnSm} ${nozzle === v ? s.btnOn : ''}`}
+                  onClick={() => setNozzle(v)}
+                >
+                  {v}
+                </button>
+              ))}
+            </span>
+            <span className={s.axisGroup}>
+              <span className={s.barLabel}>层高</span>
+              <button
+                type="button"
+                className={`${s.btn} ${s.btnSm} ${layer === '' ? s.btnOn : ''}`}
+                onClick={() => setLayer('')}
+              >
+                全部
+              </button>
+              {list.layers.map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  className={`${s.btn} ${s.btnSm} ${layer === v ? s.btnOn : ''}`}
+                  onClick={() => setLayer(v)}
+                >
+                  {v}
+                </button>
+              ))}
+            </span>
+          </div>
+        )}
+        <div className={s.list}>
+          {listeds.map((a) => (
+            <button
+              key={a.id}
+              type="button"
+              /* 「去处理」定位的锚点（locateAnchor 按它滚 + 闪） */
+              id={`t-asset-${a.id}`}
+              className={`${s.row} ${sel === a.id ? s.rowOn : ''}`}
+              onClick={() => setSel(a.id)}
+              {...aMenu.triggerProps(a.id)}
+            >
+              <span className={`${s.rowName} ${s.mono}`}>{a.display}</span>
+              <span className={s.tag}>{KIND_LABEL[a.kind]}</span>
+              {/* 同名版本会撞（三台机型都有「标准版」）—— 行上补一个机型小签 */}
+              {a.machineId && a.kind === 'mkPreset' && (
+                <span className={`${s.tag} ${s.tagGhost}`}>{a.machineId}</span>
+              )}
+              {a.buildState !== null && (
+                /* 生成状态（作者 2026-10-03）：没生成过 = 待生成；参数改了没重新生成 = 待更新。
+                   词与判据都取生成页那一套 —— 这里只是把同一件事显示在资产库里 */
+                <span
+                  className={s.tag}
+                  data-tip={words.build[a.buildState]?.explain ?? '这一版的产物还没生成'}
+                >
+                  {words.build[a.buildState]?.label ?? a.buildState}
+                </span>
+              )}
+              {/* 交付身份四态一行一个词（进套餐 / 可选 / 随包 / 仅归档）——
+                  不再「已分配/可选/仅归档 + 随包」两套轴各说各的 */}
+              <span
+                className={s.tag}
+                data-tip={words.identity[a.identity].explain ?? undefined}
+              >
+                {words.identity[a.identity].label}
+              </span>
+              {/* 它属于哪一组（2026-10-16）：一份标注这几张共用 —— 行上就看得见谁跟谁一伙 */}
+              {a.groupName !== null && (
+                <span
+                  className={`${s.tag} ${s.tagGhost}`}
+                  data-tip={`分组 ${a.groupId}${a.role === null ? '' : ` · 角色 ${a.role}`}`}
+                >
+                  {a.groupName}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+        <div className={s.sum}>
+          {listeds.length} / {list.total} 个条目 · 可选 {list.optionalCount} · 仅归档{' '}
+          {list.archiveCount}
+        </div>
+        {!listeds.length && (
+          <div className={s.sum}>
+            没有匹配的文件{' '}
+            <button
+              type="button"
+              className={`${s.btn} ${s.btnSm}`}
+              onClick={() => {
+                setQ('')
+                setKind('all')
+                setAssign('all')
+                setSlicer('')
+                setNozzle('')
+                setLayer('')
+                setGroup('')
+              }}
+            >
+              清空筛选
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className={s.detail}>
+        {!cur ? (
+          <div className={s.empty}>
+            <h2>选一个文件</h2>
+            <p>{words.empty.selectAsset}</p>
+          </div>
+        ) : (
+          <div className={s.card}>
+            <div className={s.cardHead}>
+              <h2>{cur.display}</h2>
+              <span className={s.cardNote}>
+                {cur.kind === 'slicerProfile'
+                  ? `切片器 · ${(cur.slicer ?? 'bbs') === 'orca' ? 'Orca' : 'BBS'}${cur.profile ? ` · ${cur.profile}` : ''}`
+                  : KIND_LABEL[cur.kind]}
+              </span>
+              {/*
+               * 「在访达中显示」（第四刀）：**前端只传资产 id**，路径由后端算
+               * （参照客户端 `reveal_in_folder` 的纪律：只读、只开窗口、不碰状态）。
+               * 文件不在时不给一个必被拒的按钮 —— 灰掉并把原因写在 title 里
+               */}
+              <button
+                type="button"
+                className={`${s.btn} ${s.btnSm}`}
+                disabled={insp === null || !insp.exists}
+                data-tip={
+                  insp === null
+                    ? '正在读文件…'
+                    : insp.exists
+                      ? '在文件管理器里显示。'
+                      : '文件不在，看下方「资产检查」。'
+                }
+                onClick={() => {
+                  void (async () => {
+                    try {
+                      await wb.revealAsset(cur.id)
+                    } catch (e) {
+                      toasts.push(isAppError(e) ? e.message : String(e))
+                    }
+                  })()
+                }}
+              >
+                在访达中显示
+              </button>
+              {/* 改名：MKP 预设不在这页改 —— 它的显示名是版本名（下面那一行已经指了路） */}
+              {cur.kind !== 'mkPreset' && (
+                <button
+                  type="button"
+                  className={`${s.btn} ${s.btnSm}`}
+                  onClick={() => setRename({ ids: [cur.id], single: true })}
+                >
+                  改名
+                </button>
+              )}
+              <button type="button" className={`${s.btn} ${s.btnSm}`} onClick={() => setConfirm('delete')}>
+                删除
+              </button>
+            </div>
+            <div className={s.cardBody}>
+              <div className={s.kv}>
+                <span className={s.kvKey}>id</span>
+                <span className={`${s.kvVal} ${s.mono}`}>{cur.id}</span>
+                {/* 名字的真源摆出来：MKP 预设 = 版本名（去版本页改）；切片器 = 文件名 */}
+                {cur.kind === 'mkPreset' && (
+                  <>
+                    <span className={s.kvKey}>名字来自</span>
+                    <span className={s.kvVal}>
+                      版本名称
+                      <button
+                        type="button"
+                        className={`${s.btn} ${s.btnSm}`}
+                        onClick={() =>
+                          onGoto('machines', {
+                            machineId: cur.machineId,
+                            uid: `${cur.machineId}/${cur.versionId ?? ''}`,
+                            key: null,
+                          })
+                        }
+                        title="名字在机型页改。"
+                      >
+                        在版本页改
+                      </button>
+                      {cur.name !== cur.display && (
+                        <span className={s.cardNote}>台账登记名：{cur.name}</span>
+                      )}
+                    </span>
+                  </>
+                )}
+                <span className={s.kvKey}>台账路径</span>
+                <span className={`${s.kvVal} ${s.mono}`}>
+                  {cur.path || <span className={s.kvDim}>（生成产物，看下面「产物路径」）</span>}
+                </span>
+                <span className={s.kvKey}>适用机型</span>
+                <span className={s.kvVal}>
+                  {cur.machineId ? (
+                    <span className={s.chip}>{cur.machineId}</span>
+                  ) : (
+                    <span className={s.kvDim}>未标机型</span>
+                  )}
+                </span>
+                {cur.kind === 'slicerProfile' && (
+                  <>
+                    <span className={s.kvKey}>切片器轴</span>
+                    <span className={s.kvVal}>
+                      {(cur.slicer ?? 'bbs') === 'orca' ? 'Orca' : 'BBS'} · 喷嘴{' '}
+                      {cur.nozzle ?? '—'} · 层高 {cur.layer ?? '—'}
+                      <span className={s.cardNote}>从路径读出。</span>
+                    </span>
+                  </>
+                )}
+                <span className={s.kvKey}>文件</span>
+                <span className={s.kvVal}>
+                  {!cur.present ? (
+                    <span className={s.kvDim}>已登记，文件未到。</span>
+                  ) : cur.kind === 'image' || cur.kind === 'icon' || cur.kind === 'guide' ? (
+                    /* 点一下放大看（作者 2026-10-16：「资产库的话，大部分图片的话，
+                       我希望都可以点击把它放大之类的」）—— 缩略图 200×120 看不清细节 */
+                    <button
+                      type="button"
+                      className={s.shotBtn}
+                      title="点击放大"
+                      onClick={() => setZoom(cur)}
+                    >
+                      <img
+                        src={encodeURI(cur.url)}
+                        alt={cur.display}
+                        loading="lazy"
+                        style={{ maxWidth: 200, maxHeight: 120, display: 'block', borderRadius: 4 }}
+                      />
+                    </button>
+                  ) : (
+                    <span className={`${s.kvVal} ${s.mono}`}>{cur.path.split('/').pop()}</span>
+                  )}
+                </span>
+              </div>
+
+              <div className={s.refs} style={{ marginTop: 12 }}>
+                <div className={s.refRow}>
+                  <b>被这些套餐装着</b>
+                  <span className={s.chips}>
+                    {usage && usage.bundles.length ? (
+                      usage.bundles.map((b) => (
+                        /* 反查要「走得到」，不只是「看得见」 */
+                        <button
+                          key={b}
+                          type="button"
+                          className={s.chip}
+                          title="去套餐页看它"
+                          onClick={() => onGoto('bundles', { machineId: null, uid: b, key: null })}
+                        >
+                          {b}
+                        </button>
+                      ))
+                    ) : (
+                      <span className={s.kvDim}>没有套餐装它</span>
+                    )}
+                  </span>
+                </div>
+                <div className={s.refRow}>
+                  <b>被这些机型引用着</b>
+                  <span className={s.chips}>
+                    {usage && usage.machines.length ? (
+                      usage.machines.map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          className={s.chip}
+                          title="去机型页看它"
+                          onClick={() => onGoto('machines', { machineId: m, uid: null, key: null })}
+                        >
+                          {m}
+                        </button>
+                      ))
+                    ) : (
+                      <span className={s.kvDim}>没有机型用它</span>
+                    )}
+                  </span>
+                </div>
+                <p className={s.note} style={{ margin: 0 }}>
+                  版本经套餐引用资产；「被谁当 MKP 用」在套餐页看。
+                </p>
+              </div>
+
+              {/*
+               * —— 资产检查（第四刀，作者锁定的字段清单）——
+               * 详情卡从「登记表」变成「资产检查面板」：盘上那个文件到底是什么样，
+               * 它自己说。这几格的读数单独一条命令、**选中才问**（SHA-256 与大小要读
+               * 真实字节，模型 3.2 MB —— 并进列表就是每敲一个字读几 MB）。
+               */}
+              <div className={s.group}>
+                <div className={s.groupHead}>
+                  <span className={s.grow}>资产检查</span>
+                  <button
+                    type="button"
+                    className={`${s.btn} ${s.btnSm}`}
+                    onClick={() => void rereadInspect()}
+                    disabled={sel === null}
+                    title="重读这个文件，核对大小、时间与指纹。"
+                  >
+                    重读
+                  </button>
+                </div>
+                {insp === null ? (
+                  <p className={s.note} style={{ marginTop: 0 }}>
+                    正在读盘上那个文件……
+                  </p>
+                ) : (
+                  <div className={s.kv}>
+                    <span className={s.kvKey}>真实文件名</span>
+                    <span className={`${s.kvVal} ${s.mono}`}>
+                      {insp.fileName}
+                      {cur.kind === 'mkPreset' && (
+                        <span className={s.cardNote}>（产物名，自动算出）</span>
+                      )}
+                    </span>
+                    <span className={s.kvKey}>{insp.exists ? '源文件路径' : '期望路径'}</span>
+                    <span className={`${s.kvVal} ${s.mono}`}>
+                      {insp.absPath}
+                      {!insp.exists && (
+                        <span className={s.cardNote}>（文件不在，这是它该在的位置）</span>
+                      )}
+                    </span>
+                    {insp.productPath !== null && (
+                      <>
+                        <span className={s.kvKey}>产物路径</span>
+                        <span className={`${s.kvVal} ${s.mono}`}>
+                          {insp.productPath}
+                          <span className={s.cardNote}>（相对仓库根）</span>
+                        </span>
+                      </>
+                    )}
+                    <span className={s.kvKey}>格式</span>
+                    <span className={`${s.kvVal} ${s.mono}`}>
+                      {insp.format ?? <span className={s.kvDim}>没有扩展名</span>}
+                    </span>
+                    <span className={s.kvKey}>尺寸</span>
+                    <span className={s.kvVal}>
+                      {insp.width !== null && insp.height !== null ? (
+                        <span className={s.mono}>
+                          {insp.width} × {insp.height}
+                        </span>
+                      ) : (
+                        <span className={s.kvDim}>不是图片 / 读不到</span>
+                      )}
+                    </span>
+                    <span className={s.kvKey}>大小</span>
+                    <span className={s.kvVal}>
+                      {insp.bytes !== null ? formatBytes(insp.bytes) : <span className={s.kvDim}>—</span>}
+                    </span>
+                    <span className={s.kvKey}>SHA-256</span>
+                    <span className={`${s.kvVal} ${s.mono}`}>
+                      {insp.sha256 ?? <span className={s.kvDim}>—</span>}
+                    </span>
+                    <span className={s.kvKey}>修改时间</span>
+                    <span className={`${s.kvVal} ${s.mono}`}>
+                      {formatStamp(insp.modified) ?? <span className={s.kvDim}>读不到</span>}
+                    </span>
+                    <span className={s.kvKey}>创建时间</span>
+                    <span className={`${s.kvVal} ${s.mono}`}>
+                      {formatStamp(insp.created) ?? <span className={s.kvDim}>读不到</span>}
+                    </span>
+                    <span className={s.kvKey}>登记 SHA-256</span>
+                    <span className={`${s.kvVal} ${s.mono}`}>
+                      {insp.registeredSha256 ?? <span className={s.kvDim}>—</span>}
+                    </span>
+                    <span className={s.kvKey}>哈希核对</span>
+                    <span className={s.kvVal}>
+                      {insp.hashCheck === 'mismatch' ? (
+                        <span className={s.tagDanger}>{hashCheckNote(insp)}</span>
+                      ) : (
+                        <span
+                          className={insp.hashCheck === 'match' ? undefined : s.kvDim}
+                        >
+                          {hashCheckNote(insp)}
+                        </span>
+                      )}
+                    </span>
+                    <span className={s.kvKey}>状态</span>
+                    <span className={s.kvVal}>
+                      {cur.kind === 'mkPreset' && cur.buildState !== null
+                        ? `${words.build[cur.buildState]?.label ?? cur.buildState} · 产物文件${insp.exists ? '在' : '不在'}`
+                        : `台账登记着 · 文件${insp.exists ? '在' : '不在'}`}
+                    </span>
+                  </div>
+                )}
+                <p className={s.note}>
+                  盘上读数；改了文件点「重读」或切回窗口重算。登记值来自{' '}
+                  <code>catalog.json</code>。
+                </p>
+              </div>
+
+              {/*
+                * **校准身份**（2026-10-19，作者：「工作台负责查看和管理」）。
+                *
+                * 只有模型类、且台账声明了预期或文件里真带标记时才摆 —— 普通拼盘
+                * （`support_test_models.3mf`）不是校准件，不该在这里报"缺标记"。
+                *
+                * 三种形态：
+                *   · 有标记且对得上 ⇒ 显示身份 + 「改写」「移除」
+                *   · 没标记 / 值不对 ⇒ 显示现状 + 「补标记」/「改写」
+                *   · 文件读不出来（坏包 / 不在）⇒ 只说不合格，不给补标按钮
+                */}
+              {cur.calibration != null && (
+                <div className={s.group}>
+                  <div className={s.groupHead}>
+                    校准身份 ·{' '}
+                    <span className={s.cardNote} style={{ display: 'inline' }}>
+                      {cur.calibration.actual ?? '未标记'}
+                    </span>
+                  </div>
+                  <div className={s.kv}>
+                    <div className={s.kvKey}>文件里的标记</div>
+                    <div className={s.kvVal}>
+                      {cur.calibration.actual ?? '—'}
+                      {cur.calibration.actual != null && !calibLegal(cur.calibration.actual) && (
+                        <span className={s.kvDim}>（不是合法身份）</span>
+                      )}
+                    </div>
+                    <div className={s.kvKey}>台账预期</div>
+                    <div className={s.kvVal}>{cur.calibration.expected ?? '—'}</div>
+                    <div className={s.kvKey}>校验</div>
+                    <div className={s.kvVal}>
+                      {cur.calibration.ok ? '合格' : '不合格'}
+                      {cur.calibration.problem != null && (
+                        <span className={s.kvDim}> {cur.calibration.problem}</span>
+                      )}
+                    </div>
+                  </div>
+                  <div className={s.bar}>
+                    {calibPick ? (
+                      <>
+                        {CALIB_MODES.map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            className={`${s.btn} ${s.btnSm} ${
+                              cur.calibration?.actual === m.id ? s.btnOn : ''
+                            }`}
+                            onClick={() => void setCalib(cur.id, m.id)}
+                          >
+                            {m.label}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          className={`${s.btn} ${s.btnSm}`}
+                          onClick={() => setCalibPick(false)}
+                        >
+                          取消
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className={`${s.btn} ${s.btnSm}`}
+                          onClick={() => setCalibPick(true)}
+                          disabled={!cur.present}
+                          data-tip={cur.present ? undefined : '文件不在，先放回去。'}
+                        >
+                          {cur.calibration.actual == null ? '补标记' : '改写'}
+                        </button>
+                        {cur.calibration.actual != null && (
+                          <button
+                            type="button"
+                            className={`${s.btn} ${s.btnSm}`}
+                            onClick={() => void setCalib(cur.id, null)}
+                            disabled={!cur.present}
+                          >
+                            移除
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                  <p className={s.note}>
+                    写的是盘上 3MF（改前留 `.bak`）；后处理只认这份标记。
+                  </p>
+                </div>
+              )}
+              <div className={s.group}>
+                <div className={s.groupHead}>
+                  交付身份 ·{' '}
+                  <span className={s.cardNote} style={{ display: 'inline' }}>
+                    {words.identity[cur.identity].label}
+                  </span>
+                </div>
+                <p className={s.note} style={{ marginTop: 0 }}>
+                  {words.identity[cur.identity].explain}
+                </p>
+                <div className={s.bar}>
+                  {/*
+                   * 三个动作**恒定给出、按当前态高亮/禁用**（作者 2026-10-03：
+                   * 「怎么不同文件不同，我觉得这样也不应该限制」—— 按钮对每一类
+                   * 都一样；能不能成由后端判（例如 MKP 预设的产物在交付根，构建期
+                   * 没有复制路径 → 那一格点了会如实被拒，而不是界面上先不给）。
+                   */}
+                  {cur.identity === 'inBundle' && (
+                    <button
+                      type="button"
+                      className={`${s.btn} ${s.btnSm}`}
+                      onClick={() => onGoto('bundles', { machineId: null, uid: usage?.bundles[0] ?? null, key: null })}
+                      disabled={!usage?.bundles.length}
+                      data-tip={usage?.bundles.length ? undefined : '还没读到引用。'}
+                    >
+                      去套餐页看谁装着它
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={`${s.btn} ${cur.identity === 'bundled' ? s.btnOn : ''}`}
+                    disabled={cur.identity === 'bundled'}
+                    onClick={() => void applyDelivery(cur.id, 'bundled')}
+                  >
+                    设为随包
+                  </button>
+                  <button
+                    type="button"
+                    className={`${s.btn} ${cur.identity === 'archiveOnly' ? s.btnOn : ''}`}
+                    disabled={cur.identity === 'archiveOnly'}
+                    onClick={() => void setVis(cur.id, 'archiveOnly')}
+                  >
+                    设为仅归档
+                  </button>
+                  <button
+                    type="button"
+                    className={`${s.btn} ${cur.identity === 'optional' || cur.identity === 'inBundle' ? s.btnOn : ''}`}
+                    disabled={cur.identity !== 'archiveOnly'}
+                    onClick={() => {
+                      /* 随包 → 可选 = 改回按需下载（动交付档位）；仅归档 → 可选 = 解除归档 */
+                      if (cur.delivery === 'bundled') void applyDelivery(cur.id, 'download')
+                      else void setVis(cur.id, 'menu')
+                    }}
+                    data-tip={
+                      cur.delivery === 'bundled'
+                        ? '改回按需下载。'
+                        : '解除归档。'
+                    }
+                  >
+                    {cur.delivery === 'bundled' ? '改回按需下载' : '改回可选'}
+                  </button>
+                </div>
+                <p className={s.note}>
+                  「仅归档」客户端看不到；「随包」随安装包走、不下载；「进套餐」在套餐页管。
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <ContextMenu at={aMenu.at} entries={assetEntries} onClose={aMenu.close} />
+
+      {/* 点开看大的（2026-10-16）—— 只看图，不动数据 */}
+      <ImageZoom
+        open={zoom !== null}
+        src={zoom === null ? '' : encodeURI(zoom.url)}
+        alt={zoom?.display ?? ''}
+        onClose={() => setZoom(null)}
+      />
+
+      {/* **分组管理器**（2026-10-16）：组是真值（台账 `[[groups]]`），不是按文件名算的。
+          一次手势落一个文件；落完敲 `assetsBus`，标注台那些常驻页跟着重取 */}
+      <GroupManagerModal
+        open={mgrOpen}
+        groups={list.groups}
+        assets={mgrAssets.length > 0 ? mgrAssets : list.assets}
+        onClose={() => setMgrOpen(false)}
+        onSave={async (id, name, members) => {
+          try {
+            const next = await wb.setGroup(id, name, members)
+            setList(next)
+            setMgrAssets(next.assets)
+            assetsBus.bump()
+            /* 落盘回的是**全量**清单 —— 把这一页自己的筛选条件再套回去（不然筛好的视图会被冲掉） */
+            load(kind, assign, slicer, nozzle, layer, q, group)
+            toasts.push(`已写进台账：分组「${name}」（${members.length} 张共用一份标注）`)
+          } catch (e) {
+            toasts.push(isAppError(e) ? e.message : String(e))
+          }
+        }}
+        onRemove={async (id) => {
+          try {
+            const next = await wb.removeGroup(id)
+            setList(next)
+            setMgrAssets(next.assets)
+            assetsBus.bump()
+            load(kind, assign, slicer, nozzle, layer, q, group)
+            toasts.push(`已删除分组 ${id}（成员变回未分组，图没动）`)
+          } catch (e) {
+            toasts.push(isAppError(e) ? e.message : String(e))
+          }
+        }}
+      />
+
+      {/* **改名**（2026-11-19）：单条 = 一个输入框；批量 = 这一屏筛出来的那批里勾选 +
+          查找替换。判据（层高被改掉 / 重名 / 只差大小写 / MKP 预设）全在后端预览里 */}
+      <AssetRenameModal
+        open={rename !== null}
+        assets={list.assets}
+        initial={rename?.ids ?? []}
+        single={rename?.single ?? false}
+        onClose={() => setRename(null)}
+        onApply={doRename}
+      />
+
+      {/* 反查没回来之前不亮「删除」—— 旧结果不能拿来说话；回来之后：
+          有引用时它是拦截页（说清楚谁在用、去哪解除），没引用才是确认框 */}
+      <ModalC14
+        open={confirm !== null}
+        title={confirm === 'delete' ? '删除资产' : '设为仅归档'}
+        subtitle={confirm === 'archive' ? '客户端从此完全看不到它' : undefined}
+        size="md"
+        onClose={() => setConfirm(null)}
+        footer={
+          confirm === 'delete' && !usageReady ? (
+            <>
+              <span className={s.grow} />
+              <button type="button" className={s.btn} onClick={() => setConfirm(null)}>
+                取消
+              </button>
+            </>
+          ) : confirm === 'delete' && inUse ? (
+            <>
+              <span className={s.grow} />
+              <button type="button" className={s.btn} onClick={() => setConfirm(null)}>
+                知道了
+              </button>
+            </>
+          ) : (
+            <>
+              <span className={s.grow} />
+              <button type="button" className={s.btn} onClick={() => setConfirm(null)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className={`${s.btn} ${s.btnDanger}`}
+                onClick={() => {
+                  if (!confirm || !cur) return
+                  /* 确认框里直走写路径 —— 这里的人已经看过「静默漏洞」那段话了，
+                     再过一遍入口闸只会把弹窗打回给自己（循环） */
+                  if (confirm === 'archive') {
+                    void applyVis(cur.id, 'archiveOnly')
+                  } else {
+                    void doDelete(cur.id)
+                  }
+                  setConfirm(null)
+                }}
+              >
+                {confirm === 'delete' ? '删除' : '设为仅归档'}
+              </button>
+            </>
+          )
+        }
+      >
+        {confirm === 'delete' && !usageReady ? (
+          <p className={s.note} style={{ margin: 0 }}>
+            正在反查谁在用它……
+          </p>
+        ) : confirm === 'delete' && inUse ? (
+          <div className={s.warn}>
+            <div className={s.warnTitle}>还有地方在用，不能删</div>
+            <div className={s.warnDetail}>{words.disabled.deleteAssetInUse}</div>
+            <div className={s.chips}>
+              {usage?.bundles.map((b) => (
+                <span key={b} className={s.chip}>
+                  套餐 {b}
+                </span>
+              ))}
+              {usage?.machines.map((m) => (
+                <span key={m} className={s.chip}>
+                  机型 {m}
+                </span>
+              ))}
+            </div>
+            {/* 闭环的最后一环：不光说「不能删」，还给出去哪解除的路 */}
+            {usage && usage.bundles.length > 0 && (
+              <div className={s.bar} style={{ marginBottom: 0 }}>
+                <button
+                  type="button"
+                  className={s.btn}
+                  onClick={() => {
+                    setConfirm(null)
+                    onGoto('bundles', { machineId: null, uid: usage.bundles[0], key: null })
+                  }}
+                >
+                  去套餐页，把文件从 {usage.bundles[0]} 移出
+                </button>
+              </div>
+            )}
+            {usage && usage.machines.length > 0 && (
+              <p className={s.note} style={{ margin: 0 }}>
+                机型引用在机型文件的 image / icon 字段上 —— 去机型与版本页能改到它。
+              </p>
+            )}
+          </div>
+        ) : (
+          <p className={s.note} style={{ margin: 0 }}>
+            {confirm === 'archive'
+              ? '归档后客户端看不到它，但套餐还在用它。'
+              : '删除只去登记，文件还在资产目录，发布不再带上它。'}
+          </p>
+        )}
+      </ModalC14>
+      {rail.handle}
+    </div>
+  )
+}
