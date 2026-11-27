@@ -22,8 +22,3 @@ bed_temperature = 60
 outer_wall = 120
 inner_wall = 180
 travel = 400
-
-
-# e2e: 调了一个参数
-
-# e2e: 调了一个参数

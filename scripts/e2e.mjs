@@ -62,6 +62,15 @@ function events() {
 console.log('== 准备：清空交付树与客户端状态 ==')
 rmSync(DATA, { recursive: true, force: true })
 rmSync(RUN, { recursive: true, force: true })
+
+/* 演练会改一份预设；先把上次留下的标记行抹掉，保证每次从同一份源开始 */
+const sourcePreset = join(ROOT, 'presets/library/a1-standard.toml')
+const cleanSource = readFileSync(sourcePreset, 'utf8')
+  .split('\n')
+  .filter((line) => !line.startsWith('# e2e:'))
+  .join('\n')
+  .replace(/\n+$/, '\n')
+writeFileSync(sourcePreset, cleanSource)
 execFileSync('cargo', ['build', '-q', '-p', 'bp-cli'], { cwd: ROOT, stdio: 'inherit' })
 
 console.log('\n== 1) 初始化并发布第 1 版 ==')
@@ -94,7 +103,7 @@ const skip = readFileSync(join(DATA, 'channels/base/delivery/versions/index.json
 check('选版表里只有一版', JSON.parse(skip).versions.length === 1)
 
 console.log('\n== 4) 改内容再发布：涨号，发布时间更新 ==')
-appendFileSync(join(ROOT, 'presets/library/a1-standard.toml'), '\n# e2e: 调了一个参数\n')
+appendFileSync(sourcePreset, '\n# e2e: 调了一个参数\n')
 const second = sh(['publish', '--range', '>=0.1.0 <0.2.0', '--recommend'])
 eq('涨到第 2 版', second.serial, 2)
 check('内容指纹变了', second.revision !== first.revision)

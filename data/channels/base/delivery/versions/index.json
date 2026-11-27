@@ -5,20 +5,20 @@
     {
       "serial": 1,
       "clientVersionRange": ">=0.1.0 <0.2.0",
-      "catalogRevision": "470033ef053e6557",
-      "revision": "f1316b364071b030",
-      "generatedAt": "2026-11-27T07:54:05Z",
-      "publishedAt": "2026-11-27T07:54:05Z",
+      "catalogRevision": "45ddcdab2ef44090",
+      "revision": "fd18b7ffe8dbf8ee",
+      "generatedAt": "2026-11-27T07:55:56Z",
+      "publishedAt": "2026-11-27T07:55:56Z",
       "recommended": false,
       "path": "versions/1"
     },
     {
       "serial": 2,
       "clientVersionRange": ">=0.1.0 <0.3.0",
-      "catalogRevision": "b1006fa5af64ef8f",
-      "revision": "4848add0601609b7",
-      "generatedAt": "2026-11-27T07:54:05Z",
-      "publishedAt": "2026-11-27T07:54:05Z",
+      "catalogRevision": "754a95fc693e68eb",
+      "revision": "e480c8ab4b936f42",
+      "generatedAt": "2026-11-27T07:55:56Z",
+      "publishedAt": "2026-11-27T07:55:56Z",
       "recommended": true,
       "path": "versions/2"
     }
