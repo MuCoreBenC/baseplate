@@ -344,7 +344,6 @@ pub mod storage;
 /// `package.json` / `tauri.conf.json` / `Cargo.lock` 是派生结果
 pub mod version;
 /// **版本身份四格**（已安装 / 本地已打包 / 最新已发布 / 当前开发）—— 只读
-pub mod version_id;
 pub mod words;
 
 use std::collections::BTreeMap;
