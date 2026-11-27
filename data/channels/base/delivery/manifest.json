@@ -3,7 +3,7 @@
   "files": [
     {
       "path": "delivery/versions/3/index.json",
-      "sha256": "314b9b706e59316fcb46d31e052056251623a71d3e2e1f06d217fe35360d40c9",
+      "sha256": "ae14b9abe03a93dcdfe83c773c56dd458ab1140490023ac7f46813b770053246",
       "size": 1627
     },
     {
@@ -70,7 +70,7 @@
       "versionId": "lite"
     }
   ],
-  "publishedAt": "2026-11-27T11:48:47Z",
+  "publishedAt": "2026-11-27T12:29:50Z",
   "schema": 1,
   "serial": 3
 }

@@ -3440,7 +3440,10 @@ mod tests {
     /// 真目录：校准读值要真的注册表（`toolhead.offset.x` → `offset_x` 这张映射在目录里）
     fn real_catalog() -> Catalog {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let repo = manifest.parent().expect("src-tauri 上面就是仓库根");
+        let repo = manifest
+            .ancestors()
+            .nth(3)
+            .expect("apps/workbench/src-tauri 上面三层就是仓库根");
         super::super::catalog::Catalog::build_from_repo(repo).expect("目录构建不出来")
     }
 

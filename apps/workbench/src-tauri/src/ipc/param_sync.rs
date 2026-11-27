@@ -896,7 +896,8 @@ mod tests {
 
     fn repo_root() -> std::path::PathBuf {
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
+            .ancestors()
+            .nth(3)
             .expect("src-tauri 上面就是仓库根")
             .to_path_buf()
     }

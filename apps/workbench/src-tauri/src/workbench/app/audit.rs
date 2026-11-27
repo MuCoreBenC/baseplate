@@ -406,6 +406,7 @@ pub(super) fn finalize_checks(delivery_root: &std::path::Path) -> Vec<AuditItem>
 
 /* ---------- 事务的最后一道安全检查（③½） ---------- */
 
+#[allow(dead_code)] // 旧发布链已摘，暂无调用；等审计接到 bp-core 的快照检查再决定去留
 /// **发布事务的最终一致性核对**：`publish_into` 定稿之后、stage / commit / push 之前，
 /// 由 [`super::publish_tx::run`] 调用。核对"发出去的字节"与账本：manifest、catalog、
 /// 真实交付文件、残留。
@@ -427,6 +428,7 @@ pub(super) fn finalize_consistency(
     ]
 }
 
+#[allow(dead_code)] // 旧发布链已摘，暂无调用；等审计接到 bp-core 的快照检查再决定去留
 /// **发布身份闸**（`publish/identity`）：这一代要写的序号，与账本说的是同一回事吗。
 ///
 /// 在**分配完号、落盘之前**由 [`super::publish_tx::run`] 调一次（2026-10-28）。
@@ -1546,6 +1548,7 @@ fn manifest_correct(delivery_root: &std::path::Path) -> AuditItem {
     }
 }
 
+#[allow(dead_code)] // 旧发布链已摘，暂无调用；等审计接到 bp-core 的快照检查再决定去留
 /// manifest 两账的**严格版**（[`finalize_consistency`] 专用）：Fail + Blocker。
 /// 它只在发布事务定稿之后跑 —— 那时 manifest 是刚刚按真实字节写下的，再对不上
 /// 就是内部错误或并发改动，必须把发布拦在 commit 之前。
@@ -1809,7 +1812,8 @@ mod tests {
         不接受从零造），再写上正确身份，然后把第二份抹掉 ——
         正是"台账说该有、文件里却没有" */
         let seed = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
+            .ancestors()
+            .nth(3)
             .unwrap()
             .join("presets/assets/models/ZOffset_Calibration.3mf");
         let good = asset_root.path().join("models/good.3mf");

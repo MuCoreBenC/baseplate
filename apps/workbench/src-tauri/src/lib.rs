@@ -1083,7 +1083,6 @@ fn with_commands(b: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
         // 发布包清单（只读）：本地留了几份、云端各平台攒了多少版
         // 「打开位置」：只收白名单键（installed / packaged / published），路径由后端重算
         // 发布对账（只读）：git tag × 回执 × 开发号，缺哪一边就标出来
-        app::release_ledger::wb_release_ledger,
         app::build::wb_generate,
         // 历次生成的回执（应用数据目录，按份数自动清理）
         app::build::wb_receipts,
@@ -1092,21 +1091,11 @@ fn with_commands(b: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
         // 发布闸（第二刀）：逐项打勾的结果；`can_publish` 是"能不能往下走"的唯一答案
         app::build::wb_publish_audit,
         // **发布事务**（第三刀下半）：唯一对外的发布动作 —— 审计 → 生成 → 定稿 → git → PR
-        app::build::wb_publish,
         // 发布账户 / 状态（第三刀下半）：仓库地址 + 用户名（配置）+ Token（凭据文件；写入只进不出、
         // 明文只在设置页点「眼睛」时显式取）+ 手动回读 PR/MR
-        app::publish_tx::wb_publish_account,
-        app::publish_tx::wb_set_publish_account,
-        app::publish_tx::wb_set_publish_token,
-        app::publish_tx::wb_get_publish_token,
-        app::publish_tx::wb_clear_publish_account,
-        app::publish_tx::wb_publish_status,
         // 合并（作者 2026-10-04 拍：squash、不强制等 CI）—— 用户显式点过才走
-        app::publish_tx::wb_merge_review,
         // 手动补同步（正常镜像由 GitHub Actions 负责；这条只在人主动点时才写远端）
-        app::publish_tx::wb_sync_mirror,
         // 发布收尾（含回执屏）：历史只读一份；「查看 PR」把地址交给系统浏览器
-        app::build::wb_publish_history,
         // 发布历史第三栏：本分支最近提交（只读、不联网）
         app::build::wb_recent_commits,
         app::build::wb_open_external,
@@ -1128,12 +1117,6 @@ fn with_commands(b: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
         ipc::diagnostics::export_logs,
         ipc::diagnostics::reveal_log_export,
         // ★ **发布软件版本**（发布内核 2.0）：工作台只读状态，真发布走 `npm run ship`
-        app::release::wb_release_state,
-        app::release::wb_release_preflight,
-        app::release::wb_release_software,
-        app::release::wb_release_history,
-        app::release::wb_release_kill_dev_watcher,
-        app::release::wb_release_prompt,
         // 「本地测试源（开发）」：起 / 停 / 查那颗按钮背后的 `npm run dev:test-update`。
         // ★ 三条**只为工作台存在**：它起的是客户端 dev，但源地址由环境变量注入
         // （`MKPSE_PRESET_SOURCE_URL`，只在 debug 构建里认），这一层不写任何配置 ——
@@ -1154,10 +1137,6 @@ fn with_commands(b: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
         app::publish_snapshot::wb_publish_snapshot_restore,
         app::publish_snapshot::wb_publish_snapshot_discard,
         // 本地预览交付事务：编译 → 清单 → 提交 → 打 tag → 滚到下一轮（不推送）
-        app::preview_tx::wb_preview_preflight,
-        app::preview_tx::wb_preview_deliver,
-        app::preview_tx::wb_preview_recover,
-        app::preview_tx::wb_preview_progress,
         // **开发台**：把"看不见的那几屏"按一下按钮显示出来（后处理 + 几个模态框）。
         // ★ 这两条命令**发给客户端进程**（走 hook 那条 loopback）—— 工作台这档没有
         // 客户端窗口，界面显示在**客户端窗口**里（见 `app::devsim` 模块头）。

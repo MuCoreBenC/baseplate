@@ -814,7 +814,8 @@ mod tests {
     /// 真仓库的源 + 入库产物 → 真目录（与 `ipc::presets` 判据同一个输入）
     fn catalog() -> crate::runtime::Catalog {
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
+            .ancestors()
+            .nth(3)
             .unwrap()
             .to_path_buf();
         crate::runtime::Catalog::build_from_repo(&repo).expect("真目录构建不出来")

@@ -36,7 +36,6 @@
 /// **发布账户配置**（第三刀下半）：`repositoryUrl` + `username`，住
 /// `<appDataDir>/publish-account.json`（**不含 token**；token 住凭据文件
 /// `credentials.json`，见 [`credentials`]）。发布目标由它决定，`git remote` 只作校验
-pub mod account;
 /// **标注源稿**（2026-10-16）：工作台「标注台」读写的那一份"能再编辑的源文件"，
 /// 住在 `presets/assets/<同类目录>/<对>.anno.json`（与它描述的图**同层**、随仓库走、
 /// **不进交付目录**）。路径由后端从台账派生，前端只给资产 id
@@ -53,7 +52,6 @@ pub mod build;
 pub mod bundles;
 /// 发布账户凭据（第三刀下半）：每平台一份 Token，住**本机凭据文件**（`credentials.json`，
 /// 0600），前端拿不到原值
-pub mod credentials;
 /// 交付层（b05 Task 12）：目录类 JSON 与资产复制，`wb_publish` 落盘
 pub mod defaults;
 pub mod delivery;
@@ -84,7 +82,6 @@ pub mod devreal;
 pub mod devsim;
 /// 本地 git 子进程封装（第三刀下半）：发布事务的「本地那一半」——白名单 stage / commit / push
 pub mod git;
-pub mod history;
 /// 写盘日志的字段拼装：一个键一行事实，`why` 由产生写入的那段代码填
 pub mod logging;
 /// 「机型与版本」那一页。**它不走 `Ctx` / `Committed` / `Draft`** ——
@@ -92,11 +89,9 @@ pub mod logging;
 pub mod machines;
 /// 代码托管平台出口（第三刀下半）：GitHub / Gitee 的 PR/MR + CI，**自持凭据**
 /// （被批准的第二个网络出口，见模块文档）
-pub mod platform;
 /// **版本账本**：`<交付根>/preset-versions.json` —— 每一版的内容身份（只追加）。
 /// 取代 `publish-serial.json`（那本保留为 legacy 只读）的登记职责（见该文件头）
 pub mod preset_versions;
-pub mod preview_tx;
 /// **发布账本**：`presets/delivery/publish-serial.json` —— 发布线身份 + 单调序号。
 /// 只有正式发布事务能推进它；生成 / 预演只沿用（见该文件头）
 pub mod publish_book;
@@ -105,19 +100,15 @@ pub mod publish_book;
 pub mod publish_snapshot;
 /// **发布事务**（第三刀下半）：audit → generate → 定稿 → 本地 git → 平台 PR/MR，
 /// 串成一次手势 + 平台无关的状态模型。**锁无关内核**，只收 `&Ctx`
-pub mod publish_tx;
 /// **生成事务回执**（2026-11-01）：一次生成留下的一份结构化结果 ——
 /// 工作台模态框 / CLI JSON / AI 报告读的是同一份，不是三套说法。
 pub mod receipt;
 /// **发布软件版本事务**（第四刀）：确认主线 → 版本号 → tag → 构建安装包 →
 /// Release → 上传 → 写 `release.json`。**锁无关内核**（不碰 `Presets`，因此不进 `with_ctx`），
 /// 工作台与 CLI 两个入口共用它
-pub mod release;
-pub mod release_history;
 /// **软件版本发布历史**（第四刀）：`<appDataDir>/release-history.json`。
 /// ★ **与交付预设那本分开** —— 两条链不混
 /// **发布对账**（git tag × 回执 × 开发号）—— 只读
-pub mod release_ledger;
 /// **成品图渲染**（2026-10-16，方案 A）：把标注**烧进图片**，产出交付给客户端的
 /// `<图干>.rendered.webp`（无损 webp，纯 Rust 编码）—— 客户端 `<img>` 直接显示，
 /// 不再"读原图 + 前端现画框"。原图与源稿照旧留存（像 PSD）可再编辑
@@ -143,7 +134,6 @@ mod fault_tests;
 ///   开始各说各话了 —— 那正是这一轮要根治的毛病（两套入口必须同一条路）。
 pub use self::audit::{AuditStatus, PublishAudit};
 pub use self::build::{DiffState, GenerateReport, PreviewReport, Scope};
-pub use self::publish_tx::{PublishStage, PublishTarget, TxOptions};
 
 /// 跑发布闸（只读，不写盘）。工作台按钮与 CLI `check` 走的是同一个函数。
 pub fn audit_check(ctx: &Ctx) -> Result<PublishAudit, AppError> {
@@ -160,51 +150,6 @@ pub fn generate(ctx: &mut Ctx, scope: &Scope) -> Result<GenerateReport, AppError
 /// 生成**预演**（只算不写）。`diff` 用它 —— 于是"会变什么"与真生成算的是同一批。
 pub fn generate_preview(ctx: &Ctx) -> Result<PreviewReport, AppError> {
     self::build::preview_with(ctx, &Scope::Stale)
-}
-
-/// 发布事务（工作台那颗按钮 / CLI `presets publish` 共用的内核）。
-///
-/// `history_root` = 发布回执要落进哪个应用数据根。CLI 传
-/// [`crate::fsx::paths::internal_root_headless`] 的结果 —— 与工作台同一个目录，
-/// 于是「AI 替我发过什么」在发布历史面板里看得见。
-pub fn publish_tx(
-    ctx: &mut Ctx,
-    opts: &TxOptions,
-    target: Option<&PublishTarget>,
-    hosting: Option<&dyn self::platform::Hosting>,
-    repo_root: Option<std::path::PathBuf>,
-    history_root: Option<&std::path::Path>,
-) -> Result<self::publish_tx::PublishTxReport, AppError> {
-    self::publish_tx::run(ctx, opts, target, hosting, repo_root, history_root)
-}
-
-/// 解析发布账户配置（没配 ⇒ `None`，退化成纯本地推送）。与工作台同一条。
-///
-/// 配置住 `<appDataDir>/publish-account.json`（+ 凭据文件）；读不出来 / 不完整一律
-/// 当"没配"（不是错误）—— 那时发布只走本地那一半，如实说"没建 PR"。
-pub fn resolve_target_opt(_ctx: &Ctx) -> Result<Option<PublishTarget>, AppError> {
-    /*
-     * CLI 里没有 `AppHandle`，配置根从**环境**取（与工作台同一条规则：
-     * 应用数据目录）。取不到 = 这台机器上没配发布账户 ⇒ 只走本地那一半。
-     */
-    let Some(root) = crate::fsx::paths::internal_root_headless() else {
-        return Ok(None);
-    };
-    Ok(self::publish_tx::resolve_target(&root, None).ok())
-}
-
-/// 按发布目标建平台出口（没配 / 平台不认识 ⇒ `None`）。
-pub fn hosting_for(
-    target: &Option<PublishTarget>,
-) -> Result<Option<Box<dyn self::platform::Hosting>>, AppError> {
-    let Some(t) = target else { return Ok(None) };
-    Ok(match t.platform.as_str() {
-        "github" => Some(Box::new(self::platform::github::GitHub::new(
-            t.token.clone(),
-        ))),
-        "gitee" => Some(Box::new(self::platform::gitee::Gitee::new(t.token.clone()))),
-        _ => None,
-    })
 }
 
 /// 交付根的**一致性体检**结论（CLI `verify` 用）。

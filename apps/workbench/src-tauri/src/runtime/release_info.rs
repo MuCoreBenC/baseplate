@@ -756,7 +756,8 @@ mod tests {
     fn the_release_file_lives_in_the_delivery_root() {
         // `CARGO_MANIFEST_DIR` = <repo>/src-tauri（编译期填的仓库路径，与其余判据同一取法）
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
+            .ancestors()
+            .nth(3)
             .expect("src-tauri 上面就是仓库根")
             .to_path_buf();
 
@@ -797,7 +798,8 @@ mod tests {
     #[test]
     fn the_shipped_windows_manifest_has_both_source_urls() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
+            .ancestors()
+            .nth(3)
             .expect("src-tauri 上面就是仓库根");
         let info =
             parse(&std::fs::read(root.join("presets/delivery/release.json")).expect("该有清单"))

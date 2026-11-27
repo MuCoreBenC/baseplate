@@ -89,7 +89,8 @@ pub use resolve::{no_overrides, Layers, Level, Origin, Overrides, ValueOrigin};
 pub(crate) fn repo_presets_root() -> Option<PathBuf> {
     // CARGO_MANIFEST_DIR = <repo>/src-tauri
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()?
+        .ancestors()
+        .nth(3)?
         .join("presets");
     // 判据是**标志文件**而不是 `is_dir()`：一个同名空目录不该骗过定位
     root.join("registry")
@@ -107,7 +108,8 @@ pub(crate) fn repo_presets_root() -> Option<PathBuf> {
 #[cfg(test)]
 pub(crate) fn repo_assets_root() -> Option<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()?
+        .ancestors()
+        .nth(3)?
         .join("presets")
         .join("assets");
     root.is_dir().then_some(root)

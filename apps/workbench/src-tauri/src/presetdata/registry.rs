@@ -4866,7 +4866,7 @@ order = 2.0
     /// **真仓库一个都不能有** —— 这条就是「以后别再写回去」的闸。
     #[test]
     fn the_real_registry_has_no_decimal_spellings_for_int_params() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../presets");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../presets");
         let reg = ParamRegistry::load_from(&root).expect("真仓库的注册表要读得通");
         let bad = reg.raw_int_literals();
         assert!(bad.is_empty(), "源里还有 int 参数写成小数：{bad:?}");
@@ -4878,7 +4878,7 @@ order = 2.0
     /// 该是整数 —— 这条钉住"别再写回去"。
     #[test]
     fn the_real_registry_keeps_int_defaults_as_integers() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../presets");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../presets");
         let reg = ParamRegistry::load_from(&root).expect("真仓库的注册表要读得通");
         for key in [
             "wiping.glue_pass_count",
@@ -4905,7 +4905,7 @@ order = 2.0
     /// 一起删掉 ⇒ 文件少两行 ⇒ 事务记一条改动，而值一点没变。
     #[test]
     fn writing_a_value_and_clearing_it_again_restores_the_original_bytes() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../presets");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../presets");
         let mut reg = ParamRegistry::load_from(&root).expect("真仓库的注册表要读得通");
         /* 这一项原文里带空表 + 一段「空表是刻意的」注释 —— 正是最容易丢表头的那一类 */
         let key = "toolhead.speed_limit";
@@ -5020,7 +5020,7 @@ order = 2.0
     /// 反方向：**原文里真有覆盖**的参数，清空最后一条也要把表头留着（作者手写的注释跟着走）。
     #[test]
     fn a_table_that_really_had_values_keeps_its_header() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../presets");
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../presets");
         let mut reg = ParamRegistry::load_from(&root).expect("真仓库的注册表要读得通");
         let key = "toolhead.speed_limit";
         let before = reg.to_toml();

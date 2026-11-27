@@ -545,7 +545,7 @@ A1 = 3.85
     #[test]
     fn the_real_registry_survives_normalization() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../presets/registry/param_registry.toml");
+            .join("../../../presets/registry/param_registry.toml");
         let Ok(src) = std::fs::read_to_string(&path) else {
             return; // 换个 checkout 没这份数据：跳过，不当失败
         };

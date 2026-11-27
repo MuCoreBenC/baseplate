@@ -95,7 +95,7 @@ const USER_ROOT_DIR: &str = "user";
 /// 为什么要有这个常量：**钩子进程不是 Tauri 应用**（它没有 `AppHandle`，只有"干活 + 退出码"），
 /// 而它要算内部根来读端点文件、写执行记录 —— 只能靠这个 + 平台规则自己算。
 /// 在运行时解析 `tauri.conf.json` 也是一条路，但那样"两处会漂"就没有东西拦着。
-pub const APP_IDENTIFIER: &str = "SupportEase";
+pub const APP_IDENTIFIER: &str = "dev.baseplate.workbench";
 
 /// 数据根的环境变量开关（整个盖掉算出来的那个）—— 探针与判据用，**界面的两条入口也认它**，
 /// 这样"钩子"与"界面"在同一棵树上看同一份端点文件。

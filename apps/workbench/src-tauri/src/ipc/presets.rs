@@ -1544,7 +1544,8 @@ mod tests {
     /// 真仓库的源 + 入库产物 → 真目录。DTO 构建判据的共用输入
     fn catalog() -> runtime::Catalog {
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
+            .ancestors()
+            .nth(3)
             .unwrap()
             .to_path_buf();
         runtime::Catalog::build_from_repo(&repo).expect("真目录构建不出来")

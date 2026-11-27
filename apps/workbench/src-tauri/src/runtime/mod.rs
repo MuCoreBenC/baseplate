@@ -353,7 +353,10 @@ mod tests {
     #[test]
     fn embedded_matches_rebuild() {
         let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let repo = manifest.parent().expect("src-tauri 上面就是仓库根");
+        let repo = manifest
+            .ancestors()
+            .nth(3)
+            .expect("apps/workbench/src-tauri 上面三层就是仓库根");
         let catalog = catalog::Catalog::build_from_repo(repo).expect("目录构建不出来");
         let json = catalog.to_pretty_json().expect("序列化失败");
         assert_eq!(
