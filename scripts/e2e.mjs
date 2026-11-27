@@ -156,7 +156,7 @@ eq('还原后 verify 通过', sh(['verify']).ok, true)
 
 console.log('\n== 9) 静态服务器：同一套消费代码 ==')
 const { spawn } = await import('node:child_process')
-const port = 8791
+const port = 8800 + Math.floor(Math.random() * 100)
 const server = spawn(BP, ['serve', '--port', String(port)], { stdio: 'ignore' })
 await new Promise((resolve) => setTimeout(resolve, 700))
 sh(['source', 'set', '--kind', 'http', '--base', `http://127.0.0.1:${port}`, '--channel', 'base'])

@@ -2,14 +2,14 @@
   "schema": 1,
   "channel": "base",
   "serial": 3,
-  "revision": "e62eeb8a5af66298",
-  "catalogRevision": "59c8fed9475e084a",
+  "revision": "279186dfffaccfe4",
+  "catalogRevision": "3b1d5ed84f95909d",
   "clientVersionRange": ">=0.1.0 <0.4.0",
   "structureSignature": "bp-1",
   "minClientVersion": "0.1.0",
   "recommended": true,
-  "generatedAt": "2026-11-27T10:53:36Z",
-  "publishedAt": "2026-11-27T10:53:36Z",
+  "generatedAt": "2026-11-27T11:48:47Z",
+  "publishedAt": "2026-11-27T11:48:47Z",
   "machines": [
     {
       "id": "a1",
@@ -38,7 +38,7 @@
   "files": [
     {
       "path": "delivery/versions/3/index.json",
-      "sha256": "48b1ca17f990a6bd5b7ce9132972db7003a9f135f5dc93eb6ae045925e10e5ea",
+      "sha256": "314b9b706e59316fcb46d31e052056251623a71d3e2e1f06d217fe35360d40c9",
       "size": 1627
     },
     {

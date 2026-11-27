@@ -7,8 +7,8 @@
       "clientVersionRange": ">=0.1.0 <0.2.0",
       "catalogRevision": "03ae5bd0048ddbae",
       "revision": "0d0c59eda160d89e",
-      "generatedAt": "2026-11-27T10:53:32Z",
-      "publishedAt": "2026-11-27T10:53:32Z",
+      "generatedAt": "2026-11-27T11:48:43Z",
+      "publishedAt": "2026-11-27T11:48:43Z",
       "recommended": false,
       "path": "versions/1"
     },
@@ -17,18 +17,18 @@
       "clientVersionRange": ">=0.1.0 <0.3.0",
       "catalogRevision": "f7a85d09c67cb961",
       "revision": "681908d567e58670",
-      "generatedAt": "2026-11-27T10:53:33Z",
-      "publishedAt": "2026-11-27T10:53:33Z",
+      "generatedAt": "2026-11-27T11:48:44Z",
+      "publishedAt": "2026-11-27T11:48:44Z",
       "recommended": true,
       "path": "versions/2"
     },
     {
       "serial": 3,
       "clientVersionRange": ">=0.1.0 <0.4.0",
-      "catalogRevision": "59c8fed9475e084a",
-      "revision": "e62eeb8a5af66298",
-      "generatedAt": "2026-11-27T10:53:36Z",
-      "publishedAt": "2026-11-27T10:53:36Z",
+      "catalogRevision": "3b1d5ed84f95909d",
+      "revision": "279186dfffaccfe4",
+      "generatedAt": "2026-11-27T11:48:47Z",
+      "publishedAt": "2026-11-27T11:48:47Z",
       "recommended": true,
       "path": "versions/3"
     }
