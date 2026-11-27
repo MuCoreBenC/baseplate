@@ -1062,8 +1062,7 @@ mod tests {
 
         assert_eq!(
             target,
-            root.path()
-                .join("assets/models/support_test_models.3mf")
+            root.path().join("assets/models/support_test_models.3mf")
         );
         assert_eq!(std::fs::read(&target).expect("读到"), content);
     }
